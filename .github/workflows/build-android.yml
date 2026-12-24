@@ -68,7 +68,7 @@ jobs:
             sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
             echo
             echo "=== OLD APK CODE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$RUNNER_TEMP/old-apk-jadx" | head -500 || true
+            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$RUNNER_TEMP"/old-apk-jadx* | head -500 || true
             echo
             echo "=== NEW SOURCE: BLE / WIFI AWARE / LWEB ==="
             grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -500 || true
@@ -77,7 +77,7 @@ jobs:
             echo "=== OLD APK ZIP INVENTORY ==="
             unzip -l "09-lweb-launcher-debug (1).apk"
             echo "=== OLD APK DEX / APP CLASS INVENTORY ==="
-            find "$RUNNER_TEMP/old-apk-jadx/sources" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -300 || true
+            find "$RUNNER_TEMP" -path "*/sources/*" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -300 || true
             echo "=== NEW BLE CONTROLLER FULL SOURCE ==="
             sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebBleController.java"
             echo "=== NEW WIFI AWARE CONTROLLER FULL SOURCE ==="
