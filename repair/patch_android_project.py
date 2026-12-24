@@ -103,14 +103,39 @@ replace_once(
 )
 replace_once(
     "    private void receiveCentral(BluetoothGatt g, BluetoothGattCharacteristic characteristic, byte[] value) {\n",
+    "    private static String nodeIdText(byte[] bytes) {\n"
+    '        final String alphabet = "abcdefghijklmnopqrstuvwxyz234567";\n'
+    "        StringBuilder out = new StringBuilder();\n"
+    "        int buffer = 0;\n"
+    "        int bits = 0;\n"
+    "        for (byte value : bytes) {\n"
+    "            buffer = (buffer << 8) | (value & 255);\n"
+    "            bits += 8;\n"
+    "            while (bits >= 5) {\n"
+    "                bits -= 5;\n"
+    "                out.append(alphabet.charAt((buffer >> bits) & 31));\n"
+    "            }\n"
+    "        }\n"
+    "        if (bits > 0) out.append(alphabet.charAt((buffer << (5 - bits)) & 31));\n"
+    "        return out.toString();\n"
+    "    }\n\n"
     '    @SuppressLint("MissingPermission")\n'
     "    private void receiveCentral(BluetoothGatt g, BluetoothGattCharacteristic characteristic, byte[] value) {\n",
-    "receive permission annotation",
+    "receive identity encoder and permission annotation",
 )
 replace_once(
     '            if (type == LwebHandshake.HELLO) {\n'
-    '                status("Lweb handshake: peer HELLO verified; sending CHALLENGE");\n'
-    '                write(g, characteristic, handshake.challenge(LwebHandshake.nodeIdFromMessage(value), "/status"));\n',
+    '                byte[] peerNodeIdBytes = LwebHandshake.nodeIdFromMessage(value);\n'
+    '                String peerNodeId = nodeIdText(peerNodeIdBytes);\n'
+    '                if (expectedTargetNodeId != null && !expectedTargetNodeId.equals(peerNodeId)) {\n'
+    '                    rejectedTargetScanAddresses.add(g.getDevice().getAddress());\n'
+    '                    status("Lweb identity mismatch: expected " + expectedTargetNodeId + " but found " + peerNodeId);\n'
+    '                    g.disconnect();\n'
+    '                    return;\n'
+    '                }\n'
+    '                expectedTargetMatched = true;\n'
+    '                status("Lweb handshake: requested peer identity matched; sending CHALLENGE");\n'
+    '                write(g, characteristic, handshake.challenge(peerNodeIdBytes, "/status"));\n',
     '            if (type == LwebHandshake.HELLO) {\n'
     '                String peerNodeId = LwebHandshake.nodeIdFromMessage(value);\n'
     '                if (expectedTargetNodeId != null && !expectedTargetNodeId.equals(peerNodeId)) {\n'
