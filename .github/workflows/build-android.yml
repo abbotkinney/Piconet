@@ -112,6 +112,22 @@ jobs:
             echo "::error::The Android project ZIP has no Gradle wrapper."
             exit 1
           fi
+      - name: Verify package IDs and APK signing certificates
+        shell: bash
+        run: |
+          set -euo pipefail
+          NEW_APK="$(find "$PROJECT_DIR" -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)"
+          AAPT="$(dirname "$APKSIGNER")/aapt"
+          test -n "$NEW_APK" && test -x "$APKSIGNER" && test -x "$AAPT"
+          echo "=== OLD APK PACKAGE ==="
+          "$AAPT" dump badging "09-lweb-launcher-debug (1).apk" | head -1
+          echo "=== NEW APK PACKAGE ==="
+          "$AAPT" dump badging "$NEW_APK" | head -1
+          echo "=== OLD APK SIGNER ==="
+          "$APKSIGNER" verify --print-certs "09-lweb-launcher-debug (1).apk"
+          echo "=== NEW APK SIGNER ==="
+          "$APKSIGNER" verify --print-certs "$NEW_APK"
       - name: Publish fixed Android Studio source ZIP
         uses: actions/upload-artifact@v4
         with:
