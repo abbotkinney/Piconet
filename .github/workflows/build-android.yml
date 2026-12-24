@@ -63,7 +63,11 @@ jobs:
           apktool d -f "09-lweb-launcher-debug (1).apk" -o "$RUNNER_TEMP/old-apk-apktool" > "$RUNNER_TEMP/diagnostics/apktool.log" 2>&1
           "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx" "09-lweb-launcher-debug (1).apk" > "$RUNNER_TEMP/diagnostics/jadx.log" 2>&1 || true
           mkdir -p "$RUNNER_TEMP/old-apk-multidex"
-          for dex in $(unzip -Z1 "09-lweb-launcher-debug (1).apk" | grep -E '^classes([0-9]+)?\.dex
+          for dex in $(unzip -Z1 "09-lweb-launcher-debug (1).apk" | grep -E '^classes([0-9]+)?\.dex$'); do
+            unzip -p "09-lweb-launcher-debug (1).apk" "$dex" > "$RUNNER_TEMP/old-apk-multidex/$dex"
+            "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx-$dex" "$RUNNER_TEMP/old-apk-multidex/$dex" > "$RUNNER_TEMP/diagnostics/jadx-$dex.log" 2>&1 || true
+          done
+          {
             echo "=== OLD APK MANIFEST ==="
             sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
             echo
