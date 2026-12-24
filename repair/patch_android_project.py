@@ -125,6 +125,9 @@ replace_once(
 )
 replace_once(
     '            if (type == LwebHandshake.HELLO) {\n'
+    '                status("Lweb handshake: peer HELLO verified; sending CHALLENGE");\n'
+    '                write(g, characteristic, handshake.challenge(LwebHandshake.nodeIdFromMessage(value), "/status"));\n',
+    '            if (type == LwebHandshake.HELLO) {\n'
     '                byte[] peerNodeIdBytes = LwebHandshake.nodeIdFromMessage(value);\n'
     '                String peerNodeId = nodeIdText(peerNodeIdBytes);\n'
     '                if (expectedTargetNodeId != null && !expectedTargetNodeId.equals(peerNodeId)) {\n'
