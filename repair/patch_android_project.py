@@ -139,17 +139,6 @@ replace_once(
     '                expectedTargetMatched = true;\n'
     '                status("Lweb handshake: requested peer identity matched; sending CHALLENGE");\n'
     '                write(g, characteristic, handshake.challenge(peerNodeIdBytes, "/status"));\n',
-    '            if (type == LwebHandshake.HELLO) {\n'
-    '                String peerNodeId = LwebHandshake.nodeIdFromMessage(value);\n'
-    '                if (expectedTargetNodeId != null && !expectedTargetNodeId.equals(peerNodeId)) {\n'
-    '                    rejectedTargetScanAddresses.add(g.getDevice().getAddress());\n'
-    '                    status("Lweb identity mismatch: expected " + expectedTargetNodeId + " but found " + peerNodeId);\n'
-    '                    g.disconnect();\n'
-    '                    return;\n'
-    '                }\n'
-    '                expectedTargetMatched = true;\n'
-    '                status("Lweb handshake: requested peer identity matched; sending CHALLENGE");\n'
-    '                write(g, characteristic, handshake.challenge(peerNodeId, "/status"));\n',
     "verify requested node identity",
 )
 
