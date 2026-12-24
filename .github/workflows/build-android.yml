@@ -47,6 +47,37 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Selected project directory: $PROJECT_DIR"
 
+      - name: Decompile old working APK and inventory both implementations
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y apktool jadx
+          mkdir -p "$RUNNER_TEMP/old-apk-apktool" "$RUNNER_TEMP/old-apk-jadx" "$RUNNER_TEMP/diagnostics"
+          apktool d -f "09-lweb-launcher-debug (1).apk" -o "$RUNNER_TEMP/old-apk-apktool" > "$RUNNER_TEMP/diagnostics/apktool.log" 2>&1
+          jadx --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx" "09-lweb-launcher-debug (1).apk" > "$RUNNER_TEMP/diagnostics/jadx.log" 2>&1 || true
+          {
+            echo "=== OLD APK MANIFEST ==="
+            sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
+            echo
+            echo "=== OLD APK CODE: BLE / WIFI AWARE / LWEB ==="
+            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$RUNNER_TEMP/old-apk-jadx" | head -500 || true
+            echo
+            echo "=== NEW SOURCE: BLE / WIFI AWARE / LWEB ==="
+            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -500 || true
+          } > "$RUNNER_TEMP/diagnostics/side-by-side.txt"
+          cat "$RUNNER_TEMP/diagnostics/side-by-side.txt"
+
+      - name: Preserve diagnostic report
+        uses: actions/upload-artifact@v4
+        with:
+          name: piconet-side-by-side-diagnostics
+          path: |
+            ${{ runner.temp }}/diagnostics/side-by-side.txt
+            ${{ runner.temp }}/old-ap-apktool/AndroidManifest.xml
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Build debug APK with project Gradle wrapper
         if: ${{ hashFiles('21-lweb-aware-gatt-chat-ux-android-studio-project.zip') != '' }}
         shell: bash
