@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Apply the Lweb target-identity regression fix to the unpacked Android project."""
 from pathlib import Path
-import re
 import sys
 
 root = Path(sys.argv[1])
@@ -29,14 +28,12 @@ replace_once(
     "target state",
 )
 
-pattern = re.compile(
-    r'    @SuppressLint\("MissingPermission"\)\n'
-    r'    public void scanAndConnect\(final String targetNodeId\) \{.*?\n'
-    r'    \}\n\n'
-    r'    @SuppressLint\("MissingPermission"\)\n'
-    r'    public void scanNearby',
-    re.S,
-)
+start_marker = '    @SuppressLint("MissingPermission")\n    public void scanAndConnect(final String targetNodeId) {'
+end_marker = '    @SuppressLint("MissingPermission")\n    public void scanNearby'
+start = source.find(start_marker)
+end = source.find(end_marker, start + len(start_marker)) if start >= 0 else -1
+if start < 0 or end < 0:
+    raise SystemExit("scanAndConnect method boundaries were not found")
 replacement = """    @SuppressLint("MissingPermission")
     public void scanAndConnect(final String targetNodeId) {
         if (adapter == null || !adapter.isEnabled()) { status("BLE state: Bluetooth is unavailable or disabled"); return; }
@@ -69,11 +66,8 @@ replacement = """    @SuppressLint("MissingPermission")
         scanner.startScan(java.util.Collections.singletonList(filter), settings, activeScanCallback);
     }
 
-    @SuppressLint("MissingPermission")
-    public void scanNearby"""
-count, source = pattern.subn(replacement, source, count=1)
-if count != 1:
-    raise SystemExit(f"scanAndConnect replacement: expected one match, found {count}")
+"""
+source = source[:start] + replacement + source[end:]
 
 replace_once(
     "    public void scanNearby(DeviceListener deviceListener) {\n",
@@ -98,6 +92,7 @@ replace_once(
     '                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {\n'
     '                    status("GATT state: disconnected (code " + statusCode + ")");\n'
     '                    if (expectedTargetNodeId != null && !expectedTargetMatched) {\n'
+    '                        rejectedTargetScanAddresses.add(g.getDevice().getAddress());\n'
     '                        if (gatt == g) gatt = null;\n'
     '                        g.close();\n'
     '                        status("BLE state: candidate was not the requested node; resuming scan");\n'
