@@ -54,7 +54,11 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y apktool unzip\n          curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o "$RUNNER_TEMP/jadx.zip"\n          mkdir -p "$RUNNER_TEMP/jadx"\n          unzip -q "$RUNNER_TEMP/jadx.zip" -d "$RUNNER_TEMP/jadx"\n          export PATH="$RUNNER_TEMP/jadx/bin:$PATH"
+          sudo apt-get install -y apktool unzip
+          curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o "$RUNNER_TEMP/jadx.zip"
+          mkdir -p "$RUNNER_TEMP/jadx"
+          unzip -q "$RUNNER_TEMP/jadx.zip" -d "$RUNNER_TEMP/jadx"
+          export PATH="$RUNNER_TEMP/jadx/bin:$PATH"
           mkdir -p "$RUNNER_TEMP/old-apk-apktool" "$RUNNER_TEMP/old-apk-jadx" "$RUNNER_TEMP/diagnostics"
           apktool d -f "09-lweb-launcher-debug (1).apk" -o "$RUNNER_TEMP/old-apk-apktool" > "$RUNNER_TEMP/diagnostics/apktool.log" 2>&1
           "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx" "09-lweb-launcher-debug (1).apk" > "$RUNNER_TEMP/diagnostics/jadx.log" 2>&1 || true
