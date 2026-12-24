@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Apply the Lweb target-identity regression fix to the unpacked Android project."""
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+path = root / "app/src/main/java/org/lweb/launcher/LwebBleController.java"
+source = path.read_text(encoding="utf-8")
+
+def replace_once(old: str, new: str, label: str) -> None:
+    global source
+    count = source.count(old)
+    if count != 1:
+        raise SystemExit(f"{label}: expected exactly one match, found {count}")
+    source = source.replace(old, new, 1)
+
+replace_once(
+    "import java.util.UUID;\n",
+    "import java.util.UUID;\nimport java.util.HashSet;\nimport java.util.Set;\n",
+    "imports",
+)
+replace_once(
+    "    private Listener listener;\n",
+    "    private Listener listener;\n"
+    "    private String expectedTargetNodeId;\n"
+    "    private boolean expectedTargetMatched = true;\n"
+    "    private final Set<String> rejectedTargetScanAddresses = new HashSet<>();\n",
+    "target state",
+)
+
+pattern = re.compile(
+    r'    @SuppressLint\("MissingPermission"\)\n'
+    r'    public void scanAndConnect\(final String targetNodeId\) \{.*?\n'
+    r'    \}\n\n'
+    r'    @SuppressLint\("MissingPermission"\)\n'
+    r'    public void scanNearby',
+    re.S,
+)
+replacement = """    @SuppressLint("MissingPermission")
+    public void scanAndConnect(final String targetNodeId) {
+        if (adapter == null || !adapter.isEnabled()) { status("BLE state: Bluetooth is unavailable or disabled"); return; }
+        if (Build.VERSION.SDK_INT >= 31 && context.checkSelfPermission("android.permission.BLUETOOTH_SCAN") != 0) { status("BLE state: scan permission is required"); return; }
+        scanner = adapter.getBluetoothLeScanner();
+        if (scanner == null) { status("BLE state: scanner is unavailable"); return; }
+        expectedTargetNodeId = targetNodeId;
+        expectedTargetMatched = targetNodeId == null;
+        rejectedTargetScanAddresses.clear();
+        startTargetScan();
+    }
+
+    @SuppressLint("MissingPermission")
+    private void startTargetScan() {
+        if (scanner == null) scanner = adapter.getBluetoothLeScanner();
+        if (scanner == null) { status("BLE state: scanner is unavailable"); return; }
+        ScanFilter filter = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SERVICE_UUID)).build();
+        ScanSettings settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED).build();
+        status(expectedTargetNodeId == null ? "BLE state: scanning for any Lweb node" : "BLE state: scanning for requested Lweb node " + expectedTargetNodeId);
+        activeScanCallback = new ScanCallback() {
+            @Override public void onScanResult(int callbackType, ScanResult result) {
+                String address = result.getDevice().getAddress();
+                if (expectedTargetNodeId != null && rejectedTargetScanAddresses.contains(address)) return;
+                scanner.stopScan(activeScanCallback);
+                status("BLE state: candidate " + address + "; verifying Lweb node identity after GATT connection");
+                connect(result.getDevice());
+            }
+            @Override public void onScanFailed(int errorCode) { status("BLE state: scan failed: " + errorCode); }
+        };
+        scanner.startScan(java.util.Collections.singletonList(filter), settings, activeScanCallback);
+    }
+
+    @SuppressLint("MissingPermission")
+    public void scanNearby"""
+count, source = pattern.subn(replacement, source, count=1)
+if count != 1:
+    raise SystemExit(f"scanAndConnect replacement: expected one match, found {count}")
+
+replace_once(
+    "    public void scanNearby(DeviceListener deviceListener) {\n",
+    "    public void scanNearby(DeviceListener deviceListener) {\n"
+    "        expectedTargetNodeId = null;\n"
+    "        expectedTargetMatched = true;\n"
+    "        rejectedTargetScanAddresses.clear();\n",
+    "nearby scan reset",
+)
+replace_once(
+    "    public void connectDevice(BluetoothDevice device) { connect(device); }\n",
+    "    public void connectDevice(BluetoothDevice device) {\n"
+    "        expectedTargetNodeId = null;\n"
+    "        expectedTargetMatched = true;\n"
+    "        rejectedTargetScanAddresses.clear();\n"
+    "        connect(device);\n"
+    "    }\n",
+    "manual connect reset",
+)
+replace_once(
+    '                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) status("GATT state: disconnected (code " + statusCode + ")");\n',
+    '                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {\n'
+    '                    status("GATT state: disconnected (code " + statusCode + ")");\n'
+    '                    if (expectedTargetNodeId != null && !expectedTargetMatched) {\n'
+    '                        if (gatt == g) gatt = null;\n'
+    '                        g.close();\n'
+    '                        status("BLE state: candidate was not the requested node; resuming scan");\n'
+    '                        startTargetScan();\n'
+    '                    }\n'
+    '                }\n',
+    "resume scan after rejected peer",
+)
+replace_once(
+    "    private void receiveCentral(BluetoothGatt g, BluetoothGattCharacteristic characteristic, byte[] value) {\n",
+    '    @SuppressLint("MissingPermission")\n'
+    "    private void receiveCentral(BluetoothGatt g, BluetoothGattCharacteristic characteristic, byte[] value) {\n",
+    "receive permission annotation",
+)
+replace_once(
+    '            if (type == LwebHandshake.HELLO) {\n'
+    '                status("Lweb handshake: peer HELLO verified; sending CHALLENGE");\n'
+    '                write(g, characteristic, handshake.challenge(LwebHandshake.nodeIdFromMessage(value), "/status"));\n',
+    '            if (type == LwebHandshake.HELLO) {\n'
+    '                String peerNodeId = LwebHandshake.nodeIdFromMessage(value);\n'
+    '                if (expectedTargetNodeId != null && !expectedTargetNodeId.equals(peerNodeId)) {\n'
+    '                    rejectedTargetScanAddresses.add(g.getDevice().getAddress());\n'
+    '                    status("Lweb identity mismatch: expected " + expectedTargetNodeId + " but found " + peerNodeId);\n'
+    '                    g.disconnect();\n'
+    '                    return;\n'
+    '                }\n'
+    '                expectedTargetMatched = true;\n'
+    '                status("Lweb handshake: requested peer identity matched; sending CHALLENGE");\n'
+    '                write(g, characteristic, handshake.challenge(peerNodeId, "/status"));\n',
+    "verify requested node identity",
+)
+
+path.write_text(source, encoding="utf-8")
+print(f"Patched {path}")
