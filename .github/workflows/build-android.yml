@@ -18,51 +18,39 @@ jobs:
     steps:
       - name: Check out Piconet
         uses: actions/checkout@v4
-
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-
       - name: Unpack Android Studio project
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/piconet-project"
           unzip -q "21-lweb-aware-gatt-chat-ux-android-studio-project.zip" -d "$RUNNER_TEMP/piconet-project"
-          echo "Project archive contents:"
-          find "$RUNNER_TEMP/piconet-project" -maxdepth 4 -type f | sort | head -200
           PROJECT_DIR="$(find "$RUNNER_TEMP/piconet-project" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit | xargs -r dirname)"
-          if [ -z "$PROJECT_DIR" ]; then
-            PROJECT_DIR="$(find "$RUNNER_TEMP/piconet-project" -type f \( -name build.gradle -o -name build.gradle.kts \) -print -quit | xargs -r dirname)"
-          fi
           if [ -z "$PROJECT_DIR" ]; then
             echo "::error::No Gradle Android project was found in the uploaded ZIP."
             exit 1
           fi
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Selected project directory: $PROJECT_DIR"
-
-      - name: Decompile old working APK and inventory both implementations
+      - name: Compare old APK and new Android source
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y apktool unzip
           curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o "$RUNNER_TEMP/jadx.zip"
-          mkdir -p "$RUNNER_TEMP/jadx"
+          mkdir -p "$RUNNER_TEMP/jadx" "$RUNNER_TEMP/old-apk-apktool" "$RUNNER_TEMP/old-apk-jadx" "$RUNNER_TEMP/old-apk-multidex" "$RUNNER_TEMP/diagnostics"
           unzip -q "$RUNNER_TEMP/jadx.zip" -d "$RUNNER_TEMP/jadx"
-          export PATH="$RUNNER_TEMP/jadx/bin:$PATH"
-          mkdir -p "$RUNNER_TEMP/old-apk-apktool" "$RUNNER_TEMP/old-apk-jadx" "$RUNNER_TEMP/diagnostics"
           apktool d -f "09-lweb-launcher-debug (1).apk" -o "$RUNNER_TEMP/old-apk-apktool" > "$RUNNER_TEMP/diagnostics/apktool.log" 2>&1
-          "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx" "09-lweb-launcher-debug (1).apk" > "$RUNNER_TEMP/diagnostics/jadx.log" 2>&1 || true
-          mkdir -p "$RUNNER_TEMP/old-apk-multidex"
+          "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx" "09-lweb-launcher-debug (1).apk" > "$RUNNER_TEMP/diagnostics/jadx-apk.log" 2>&1 || true
           for dex in $(unzip -Z1 "09-lweb-launcher-debug (1).apk" | grep -E '^classes([0-9]+)?\.dex$'); do
             unzip -p "09-lweb-launcher-debug (1).apk" "$dex" > "$RUNNER_TEMP/old-apk-multidex/$dex"
             "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx-$dex" "$RUNNER_TEMP/old-apk-multidex/$dex" > "$RUNNER_TEMP/diagnostics/jadx-$dex.log" 2>&1 || true
@@ -71,66 +59,52 @@ jobs:
             echo "=== OLD APK MANIFEST ==="
             sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
             echo
-            echo "=== OLD APK CODE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$RUNNER_TEMP"/old-apk-jadx* | head -500 || true
+            echo "=== OLD APK CODE: BLE / CODED PHY / WIFI / LWEB ==="
+            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet|setPreferredPhy" "$RUNNER_TEMP"/old-apk-jadx* | head -700 || true
             echo
-            echo "=== NEW SOURCE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -500 || true
+            echo "=== NEW SOURCE: BLE / CODED PHY / WIFI / LWEB ==="
+            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet|setPreferredPhy" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -700 || true
           } > "$RUNNER_TEMP/diagnostics/side-by-side.txt"
           {
             echo "=== OLD APK ZIP INVENTORY ==="
             unzip -l "09-lweb-launcher-debug (1).apk"
             echo "=== OLD APK DEX / APP CLASS INVENTORY ==="
-            find "$RUNNER_TEMP" -path "*/sources/*" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -300 || true
+            find "$RUNNER_TEMP" -path "*/sources/*" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -500 || true
+            echo "=== OLD APK CLASSES3 SOURCE ==="
+            find "$RUNNER_TEMP/old-apk-jadx-classes3.dex" -type f -name '*.java' -print -exec sed -n '1,280p' {} \; 2>/dev/null | head -20000 || true
             echo "=== NEW BLE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebBleController.java"
+            sed -n '1,280p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebBleController.java"
             echo "=== NEW WIFI AWARE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiAwareController.java"
+            sed -n '1,280p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiAwareController.java"
             echo "=== NEW WIFI DIRECT CONTROLLER FULL SOURCE ==="
-            sed -n '1,300p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiDirectController.java"
+            sed -n '1,320p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiDirectController.java"
             echo "=== NEW MANIFEST ==="
             cat "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+            echo "=== APP GRADLE CONFIG ==="
+            cat "$PROJECT_DIR/app/build.gradle"
           } > "$RUNNER_TEMP/diagnostics/source-audit.txt"
-          cat "$RUNNER_TEMP/diagnostics/side-by-side.txt"
-
-      - name: Preserve diagnostic report
+      - name: Preserve comparison artifacts
         uses: actions/upload-artifact@v4
         with:
           name: piconet-side-by-side-diagnostics
           path: |
             ${{ runner.temp }}/diagnostics/side-by-side.txt
-            ${{ runner.temp }}/old-ap-apktool/AndroidManifest.xml
+            ${{ runner.temp }}/diagnostics/source-audit.txt
+            ${{ runner.temp }}/old-apk-apktool/AndroidManifest.xml
           if-no-files-found: error
           retention-days: 14
-
       - name: Build debug APK with project Gradle wrapper
-        if: ${{ hashFiles('21-lweb-aware-gatt-chat-ux-android-studio-project.zip') != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f "$PROJECT_DIR/gradlew" ]; then
-            cd "$PROJECT_DIR"
-            chmod +x ./gradlew
-            ./gradlew --no-daemon assembleDebug --stacktrace
-          else
-            echo "No Gradle wrapper found; using a compatible Gradle installation."
-            echo "GRADLE_VERSION=8.13" >> "$GITHUB_ENV"
-          fi
-
-      - name: Install Gradle when wrapper is absent
-        if: ${{ env.GRADLE_VERSION != '' }}
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.13"
-
-      - name: Build debug APK without wrapper
-        if: ${{ env.GRADLE_VERSION != '' }}
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug --stacktrace
-
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon assembleDebug --stacktrace
+          else
+            echo "::error::The Android project ZIP has no Gradle wrapper."
+            exit 1
+          fi
       - name: Publish APK
         uses: actions/upload-artifact@v4
         with:
@@ -139,254 +113,3 @@ jobs:
             ${{ env.PROJECT_DIR }}/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
-
-
-
-
-
-); do
-            unzip -p "09-lweb-launcher-debug (1).apk" "$dex" > "$RUNNER_TEMP/old-apk-multidex/$dex"
-            "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx-$dex" "$RUNNER_TEMP/old-apk-multidex/$dex" > "$RUNNER_TEMP/diagnostics/jadx-$dex.log" 2>&1 || true
-          done
-          {
-            echo "=== OLD APK MANIFEST ==="
-            sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
-            echo
-            echo "=== OLD APK CODE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$RUNNER_TEMP/old-apk-jadx" | head -500 || true
-            echo
-            echo "=== NEW SOURCE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -500 || true
-          } > "$RUNNER_TEMP/diagnostics/side-by-side.txt"
-          {
-            echo "=== OLD APK ZIP INVENTORY ==="
-            unzip -l "09-lweb-launcher-debug (1).apk"
-            echo "=== OLD APK DEX / APP CLASS INVENTORY ==="
-            find "$RUNNER_TEMP/old-apk-jadx/sources" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -300 || true
-            echo "=== NEW BLE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebBleController.java"
-            echo "=== NEW WIFI AWARE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiAwareController.java"
-            echo "=== NEW WIFI DIRECT CONTROLLER FULL SOURCE ==="
-            sed -n '1,300p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiDirectController.java"
-            echo "=== NEW MANIFEST ==="
-            cat "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          } > "$RUNNER_TEMP/diagnostics/source-audit.txt"
-          cat "$RUNNER_TEMP/diagnostics/side-by-side.txt"
-
-      - name: Preserve diagnostic report
-        uses: actions/upload-artifact@v4
-        with:
-          name: piconet-side-by-side-diagnostics
-          path: |
-            ${{ runner.temp }}/diagnostics/side-by-side.txt
-            ${{ runner.temp }}/old-ap-apktool/AndroidManifest.xml
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Build debug APK with project Gradle wrapper
-        if: ${{ hashFiles('21-lweb-aware-gatt-chat-ux-android-studio-project.zip') != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f "$PROJECT_DIR/gradlew" ]; then
-            cd "$PROJECT_DIR"
-            chmod +x ./gradlew
-            ./gradlew --no-daemon assembleDebug --stacktrace
-          else
-            echo "No Gradle wrapper found; using a compatible Gradle installation."
-            echo "GRADLE_VERSION=8.13" >> "$GITHUB_ENV"
-          fi
-
-      - name: Install Gradle when wrapper is absent
-        if: ${{ env.GRADLE_VERSION != '' }}
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.13"
-
-      - name: Build debug APK without wrapper
-        if: ${{ env.GRADLE_VERSION != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug --stacktrace
-
-      - name: Publish APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: piconet-debug-apk
-          path: |
-            ${{ env.PROJECT_DIR }}/**/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-
-
-
-
-
-); do
-            unzip -p "09-lweb-launcher-debug (1).apk" "$dex" > "$RUNNER_TEMP/old-apk-multidex/$dex"
-            "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx-$dex" "$RUNNER_TEMP/old-apk-multidex/$dex" > "$RUNNER_TEMP/diagnostics/jadx-$dex.log" 2>&1 || true
-          done
-          {
-            echo "=== OLD APK MANIFEST ==="
-            sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
-            echo
-            echo "=== OLD APK CODE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$RUNNER_TEMP"/old-apk-jadx* | head -500 || true
-            echo
-            echo "=== NEW SOURCE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -500 || true
-          } > "$RUNNER_TEMP/diagnostics/side-by-side.txt"
-          {
-            echo "=== OLD APK ZIP INVENTORY ==="
-            unzip -l "09-lweb-launcher-debug (1).apk"
-            echo "=== OLD APK DEX / APP CLASS INVENTORY ==="
-            find "$RUNNER_TEMP" -path "*/sources/*" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -300 || true
-            echo "=== NEW BLE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebBleController.java"
-            echo "=== NEW WIFI AWARE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiAwareController.java"
-            echo "=== NEW WIFI DIRECT CONTROLLER FULL SOURCE ==="
-            sed -n '1,300p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiDirectController.java"
-            echo "=== NEW MANIFEST ==="
-            cat "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          } > "$RUNNER_TEMP/diagnostics/source-audit.txt"
-          cat "$RUNNER_TEMP/diagnostics/side-by-side.txt"
-
-      - name: Preserve diagnostic report
-        uses: actions/upload-artifact@v4
-        with:
-          name: piconet-side-by-side-diagnostics
-          path: |
-            ${{ runner.temp }}/diagnostics/side-by-side.txt
-            ${{ runner.temp }}/old-ap-apktool/AndroidManifest.xml
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Build debug APK with project Gradle wrapper
-        if: ${{ hashFiles('21-lweb-aware-gatt-chat-ux-android-studio-project.zip') != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f "$PROJECT_DIR/gradlew" ]; then
-            cd "$PROJECT_DIR"
-            chmod +x ./gradlew
-            ./gradlew --no-daemon assembleDebug --stacktrace
-          else
-            echo "No Gradle wrapper found; using a compatible Gradle installation."
-            echo "GRADLE_VERSION=8.13" >> "$GITHUB_ENV"
-          fi
-
-      - name: Install Gradle when wrapper is absent
-        if: ${{ env.GRADLE_VERSION != '' }}
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.13"
-
-      - name: Build debug APK without wrapper
-        if: ${{ env.GRADLE_VERSION != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug --stacktrace
-
-      - name: Publish APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: piconet-debug-apk
-          path: |
-            ${{ env.PROJECT_DIR }}/**/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-
-
-
-
-); do
-            unzip -p "09-lweb-launcher-debug (1).apk" "$dex" > "$RUNNER_TEMP/old-apk-multidex/$dex"
-            "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx-$dex" "$RUNNER_TEMP/old-apk-multidex/$dex" > "$RUNNER_TEMP/diagnostics/jadx-$dex.log" 2>&1 || true
-          done
-          {
-            echo "=== OLD APK MANIFEST ==="
-            sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
-            echo
-            echo "=== OLD APK CODE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$RUNNER_TEMP/old-apk-jadx" | head -500 || true
-            echo
-            echo "=== NEW SOURCE: BLE / WIFI AWARE / LWEB ==="
-            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -500 || true
-          } > "$RUNNER_TEMP/diagnostics/side-by-side.txt"
-          {
-            echo "=== OLD APK ZIP INVENTORY ==="
-            unzip -l "09-lweb-launcher-debug (1).apk"
-            echo "=== OLD APK DEX / APP CLASS INVENTORY ==="
-            find "$RUNNER_TEMP/old-apk-jadx/sources" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -300 || true
-            echo "=== NEW BLE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebBleController.java"
-            echo "=== NEW WIFI AWARE CONTROLLER FULL SOURCE ==="
-            sed -n '1,260p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiAwareController.java"
-            echo "=== NEW WIFI DIRECT CONTROLLER FULL SOURCE ==="
-            sed -n '1,300p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiDirectController.java"
-            echo "=== NEW MANIFEST ==="
-            cat "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          } > "$RUNNER_TEMP/diagnostics/source-audit.txt"
-          cat "$RUNNER_TEMP/diagnostics/side-by-side.txt"
-
-      - name: Preserve diagnostic report
-        uses: actions/upload-artifact@v4
-        with:
-          name: piconet-side-by-side-diagnostics
-          path: |
-            ${{ runner.temp }}/diagnostics/side-by-side.txt
-            ${{ runner.temp }}/old-ap-apktool/AndroidManifest.xml
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Build debug APK with project Gradle wrapper
-        if: ${{ hashFiles('21-lweb-aware-gatt-chat-ux-android-studio-project.zip') != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f "$PROJECT_DIR/gradlew" ]; then
-            cd "$PROJECT_DIR"
-            chmod +x ./gradlew
-            ./gradlew --no-daemon assembleDebug --stacktrace
-          else
-            echo "No Gradle wrapper found; using a compatible Gradle installation."
-            echo "GRADLE_VERSION=8.13" >> "$GITHUB_ENV"
-          fi
-
-      - name: Install Gradle when wrapper is absent
-        if: ${{ env.GRADLE_VERSION != '' }}
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.13"
-
-      - name: Build debug APK without wrapper
-        if: ${{ env.GRADLE_VERSION != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug --stacktrace
-
-      - name: Publish APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: piconet-debug-apk
-          path: |
-            ${{ env.PROJECT_DIR }}/**/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-
-
-
-
-
-
