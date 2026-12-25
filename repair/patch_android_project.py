@@ -781,3 +781,208 @@ public class LwebHandshakeTest {
 """, encoding="utf-8")
 
 print("Applied signed handshake validation, peer binding, GATT notification subscription handling, and handshake regression tests.")
+
+
+# Publish authenticated BLE peer lifecycle to the room model and Peers screen.
+handshake = handshake_path.read_text(encoding="utf-8")
+needle = "    public byte[] getPeerNodeId() { return peerNodeId == null ? null : peerNodeId.clone(); }\n"
+if handshake.count(needle) != 1:
+    raise SystemExit("handshake peer ID accessor not found exactly once")
+handshake = handshake.replace(needle, needle + "    public byte[] getPeerPublicKey() { return peerPublicKey == null ? null : peerPublicKey.clone(); }\n", 1)
+handshake_path.write_text(handshake, encoding="utf-8")
+
+ble_source = ble_path.read_text(encoding="utf-8")
+def ble_replace_lifecycle(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1:
+        raise SystemExit(f"BLE lifecycle {label}: expected exactly one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace_lifecycle(
+    "    public interface Listener { void onStatus(String message); }\n",
+    "    public interface Listener {\n"
+    "        void onStatus(String message);\n"
+    "        default void onPeerAuthenticated(String nodeId, byte[] publicKey, String address) {}\n"
+    "        default void onPeerDisconnected(String address) {}\n"
+    "    }\n",
+    "listener callbacks",
+)
+ble_replace_lifecycle(
+    "    private final Set<String> subscribedPeers = Collections.newSetFromMap(new ConcurrentHashMap<>());\n",
+    "    private final Set<String> subscribedPeers = Collections.newSetFromMap(new ConcurrentHashMap<>());\n"
+    "    private final Set<String> authenticatedAddresses = Collections.newSetFromMap(new ConcurrentHashMap<>());\n",
+    "authenticated address state",
+)
+ble_replace_lifecycle(
+    "    private void status(String message) { if (listener != null) listener.onStatus(message); }\n",
+    "    private void status(String message) { if (listener != null) listener.onStatus(message); }\n"
+    "    @SuppressLint(\\"MissingPermission\\") private void peerAuthenticated(BluetoothDevice device) {\n"
+    "        if (handshake == null || listener == null) return;\n"
+    "        byte[] peerId = handshake.getPeerNodeId(), peerKey = handshake.getPeerPublicKey();\n"
+    "        if (peerId == null || peerKey == null) return;\n"
+    "        String address = device.getAddress();\n"
+    "        if (authenticatedAddresses.add(address)) listener.onPeerAuthenticated(nodeIdText(peerId), peerKey, address);\n"
+    "    }\n",
+    "authenticated peer callback",
+)
+ble_replace_lifecycle(
+    '                    if (serverPeer != null && serverPeer.getAddress().equals(device.getAddress())) { serverPeer = null; handshake = null; }\n'
+    '                    status("BLE state: peripheral disconnected");\n',
+    '                    if (serverPeer != null && serverPeer.getAddress().equals(device.getAddress())) { serverPeer = null; handshake = null; }\n'
+    '                    if (authenticatedAddresses.remove(device.getAddress()) && listener != null) listener.onPeerDisconnected(device.getAddress());\n'
+    '                    status("BLE state: peripheral disconnected");\n',
+    "peripheral disconnect event",
+)
+ble_replace_lifecycle(
+    '                        notifyPeer(device, handshake.hello());\n',
+    '                        notifyPeer(device, handshake.hello());\n',
+    "peripheral HELLO notification call",
+)
+ble_replace_lifecycle(
+    '                        notifyPeer(device, handshake.response(value));\n'
+    '                        status("Lweb handshake: RESPONSE sent; authenticated encounter in progress");\n',
+    '                        byte[] response = handshake.response(value);\n'
+    '                        notifyPeer(device, response);\n'
+    '                        peerAuthenticated(device);\n'
+    '                        status("Lweb handshake: RESPONSE sent; authenticated encounter established");\n',
+    "peripheral authenticated event",
+)
+ble_replace_lifecycle(
+    '                    status("GATT state: disconnected (code " + statusCode + ")");\n'
+    '                    if (expectedTargetNodeId != null && !expectedTargetMatched) {\n',
+    '                    status("GATT state: disconnected (code " + statusCode + ")");\n'
+    '                    if (authenticatedAddresses.remove(g.getDevice().getAddress()) && listener != null) listener.onPeerDisconnected(g.getDevice().getAddress());\n'
+    '                    if (expectedTargetNodeId != null && !expectedTargetMatched) {\n',
+    "central disconnect event",
+)
+ble_replace_lifecycle(
+    '                if (valid) { expectedTargetMatched = true; status("Lweb handshake: AUTHENTICATED · fresh Ed25519 challenge passed"); }\n',
+    '                if (valid) { expectedTargetMatched = true; peerAuthenticated(g.getDevice()); status("Lweb handshake: AUTHENTICATED · fresh Ed25519 challenge passed"); }\n',
+    "central authenticated event",
+)
+ble_replace_lifecycle(
+    "    @SuppressLint(\\"MissingPermission\\") public void close() { if (scanner != null && activeScanCallback != null) scanner.stopScan(activeScanCallback); if (gatt != null) gatt.close(); if (gattServer != null) gattServer.close(); }\n",
+    "    @SuppressLint(\\"MissingPermission\\") public void close() {\n"
+    "        if (scanner != null && activeScanCallback != null) scanner.stopScan(activeScanCallback);\n"
+    "        if (gatt != null) { gatt.disconnect(); gatt.close(); gatt = null; }\n"
+    "        if (gattServer != null) { gattServer.close(); gattServer = null; }\n"
+    "        if (listener != null) for (String address : new HashSet<>(authenticatedAddresses)) listener.onPeerDisconnected(address);\n"
+    "        authenticatedAddresses.clear(); subscribedPeers.clear(); serverPeer = null; handshake = null;\n"
+    "    }\n",
+    "BLE resource cleanup",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
+main_path = root / "app/src/main/java/org/lweb/launcher/MainActivity.java"
+main = main_path.read_text(encoding="utf-8")
+def main_replace_lifecycle(old: str, new: str, label: str) -> None:
+    global main
+    count = main.count(old)
+    if count != 1:
+        raise SystemExit(f"UI lifecycle {label}: expected exactly one match, found {count}")
+    main = main.replace(old, new, 1)
+
+main_replace_lifecycle(
+    "    private PeerNameStore peerNameStore;\n",
+    "    private PeerNameStore peerNameStore;\n"
+    "    private LinearLayout authenticatedPeerList;\n"
+    "    private final Map<String, String> activePeerAddresses = new HashMap<>();\n"
+    "    private final Map<String, String> activePeerNodeIds = new HashMap<>();\n",
+    "authenticated peer UI state",
+)
+old_empty = """        TextView empty = label("No authenticated peers yet. Open Scan to find a nearby device, then tap its card.\\n\\nAn advertisement is only an observation. A peer appears here after the Ed25519 handshake succeeds.", 14, MUTED);
+        empty.setPadding(18, 24, 18, 24); empty.setBackground(card(PANEL)); page.addView(empty);"""
+new_empty = """        authenticatedPeerList = new LinearLayout(this); authenticatedPeerList.setOrientation(LinearLayout.VERTICAL);
+        page.addView(authenticatedPeerList);
+        renderAuthenticatedPeers();"""
+main_replace_lifecycle(old_empty, new_empty, "peers page placeholder")
+old_get_ble = """    private LwebBleController getBle() { if (ble == null) { ble = new LwebBleController(this, LwebIdentity.getOrCreateNodeId(this)); ble.setListener(this::append); } return ble; }"""
+new_get_ble = """    private LwebBleController getBle() {
+        if (ble == null) {
+            ble = new LwebBleController(this, LwebIdentity.getOrCreateNodeId(this));
+            ble.setListener(new LwebBleController.Listener() {
+                @Override public void onStatus(String message) { runOnUiThread(() -> append(message)); }
+                @Override public void onPeerAuthenticated(String nodeId, byte[] publicKey, String address) {
+                    byte[] keyCopy = publicKey.clone();
+                    runOnUiThread(() -> addAuthenticatedPeer(nodeId, keyCopy, address));
+                }
+                @Override public void onPeerDisconnected(String address) {
+                    runOnUiThread(() -> removeAuthenticatedPeer(address));
+                }
+            });
+        }
+        return ble;
+    }
+
+    private void addAuthenticatedPeer(String nodeId, byte[] publicKey, String address) {
+        if (roomManager == null || nodeId == null || publicKey == null || address == null) return;
+        String previousAddress = activePeerAddresses.get(nodeId);
+        if (previousAddress == null) {
+            boolean joined = roomManager.joinAuthenticated(nodeId, Base64.encodeToString(publicKey, Base64.NO_WRAP),
+                    true, "AUTHENTICATED", "BLE");
+            if (!joined) {
+                append("Peer " + nodeId + " authenticated but was not admitted to this room (capacity, duplicate, or cooldown).");
+                return;
+            }
+        } else if (!previousAddress.equals(address)) {
+            activePeerNodeIds.remove(previousAddress);
+        }
+        activePeerAddresses.put(nodeId, address);
+        activePeerNodeIds.put(address, nodeId);
+        refreshRoomStatus();
+        renderAuthenticatedPeers();
+        append("Authenticated BLE peer joined: " + nodeId + " (" + address + ").");
+    }
+
+    private void removeAuthenticatedPeer(String address) {
+        String nodeId = activePeerNodeIds.remove(address);
+        if (nodeId != null) {
+            activePeerAddresses.remove(nodeId);
+            if (roomManager != null) roomManager.leave(nodeId);
+            refreshRoomStatus();
+            renderAuthenticatedPeers();
+            append("BLE peer disconnected: " + nodeId);
+        }
+    }
+
+    private void renderAuthenticatedPeers() {
+        if (authenticatedPeerList == null) return;
+        authenticatedPeerList.removeAllViews();
+        if (activePeerAddresses.isEmpty()) {
+            TextView empty = label("No authenticated BLE peers yet. Scan and complete the signed handshake to add a peer.", 14, MUTED);
+            empty.setPadding(18, 24, 18, 24); empty.setBackground(card(PANEL)); authenticatedPeerList.addView(empty);
+            return;
+        }
+        for (Map.Entry<String, String> entry : activePeerAddresses.entrySet()) {
+            String nodeId = entry.getKey(), address = entry.getValue();
+            String fallback = "Peer " + nodeId.substring(0, Math.min(8, nodeId.length()));
+            String friendly = peerNameStore.getName(address, fallback);
+            LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(16, 14, 16, 14); row.setBackground(card(PANEL));
+            TextView title = label(friendly, 17, TEXT); title.setTypeface(Typeface.DEFAULT_BOLD); row.addView(title);
+            TextView details = label("AUTHENTICATED · BLE\\nNODE  " + nodeId + "\\nADDR  " + address, 11, MUTED);
+            details.setTypeface(Typeface.MONOSPACE); row.addView(details);
+            Button rename = button("EDIT LOCAL NAME", ACCENT);
+            rename.setOnClickListener(v -> editPeerNameAddress(address, fallback));
+            row.addView(rename, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 44));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, 8, 0, 8); authenticatedPeerList.addView(row, params);
+        }
+    }
+
+    private void editPeerNameAddress(String address, String fallback) {
+        EditText name = new EditText(this); name.setSingleLine(true); name.setTextColor(TEXT); name.setHintTextColor(MUTED);
+        name.setHint("Friendly name"); String alias = peerNameStore.getAlias(address);
+        if (alias != null) name.setText(alias); else name.setText(fallback);
+        new AlertDialog.Builder(this).setTitle("Name this peer on this phone").setView(name)
+                .setPositiveButton("SAVE", (dialog, which) -> {
+                    try { peerNameStore.setName(address, name.getText().toString()); renderAuthenticatedPeers(); }
+                    catch (IllegalArgumentException error) { append("Name not saved: " + error.getMessage()); }
+                }).setNeutralButton("RESET", (dialog, which) -> { peerNameStore.setName(address, ""); renderAuthenticatedPeers(); })
+                .setNegativeButton("CANCEL", null).show();
+    }"""
+main_replace_lifecycle(old_get_ble, new_get_ble, "BLE listener integration")
+main_path.write_text(main, encoding="utf-8")
+
+print("Connected successful BLE authentication/disconnect events to room membership and the live Peers screen.")
