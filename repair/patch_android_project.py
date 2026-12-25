@@ -986,3 +986,67 @@ main_replace_lifecycle(old_get_ble, new_get_ble, "BLE listener integration")
 main_path.write_text(main, encoding="utf-8")
 
 print("Connected successful BLE authentication/disconnect events to room membership and the live Peers screen.")
+
+
+# Separate incoming-peripheral and outgoing-central handshakes. A mesh node may
+# advertise while initiating a connection; sharing one mutable handshake races identities.
+ble_source = ble_path.read_text(encoding="utf-8")
+def ble_replace_roles(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1:
+        raise SystemExit(f"BLE role isolation {label}: expected exactly one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace_roles(
+    "    private LwebHandshake handshake;\n",
+    "    private LwebHandshake peripheralHandshake;\n    private LwebHandshake centralHandshake;\n",
+    "separate handshake fields",
+)
+start = ble_source.index("    public void startPeripheral() {")
+end = ble_source.index("    private final class AdvertiserCallback", start)
+server_region = ble_source[start:end].replace("handshake", "peripheralHandshake")
+server_region = server_region.replace("peerAuthenticated(device);", "peerAuthenticated(device, peripheralHandshake);")
+ble_source = ble_source[:start] + server_region + ble_source[end:]
+
+start = ble_source.index("    private void connect(BluetoothDevice device) {")
+end = ble_source.index("    private static String nodeIdText", start)
+central_region = ble_source[start:end].replace("handshake", "centralHandshake")
+ble_source = ble_source[:start] + central_region + ble_source[end:]
+
+start = ble_source.index("    private void receiveCentral(")
+end = ble_source.index("    @SuppressLint(\"MissingPermission\") private void write(", start)
+central_receive = ble_source[start:end].replace("handshake", "centralHandshake")
+central_receive = central_receive.replace("peerAuthenticated(g.getDevice());", "peerAuthenticated(g.getDevice(), centralHandshake);")
+ble_source = ble_source[:start] + central_receive + ble_source[end:]
+
+ble_replace_roles(
+    "    @SuppressLint(\"MissingPermission\") private void peerAuthenticated(BluetoothDevice device) {\n"
+    "        if (handshake == null || listener == null) return;\n"
+    "        byte[] peerId = handshake.getPeerNodeId(), peerKey = handshake.getPeerPublicKey();\n"
+    "        if (peerId == null || peerKey == null) return;\n"
+    "        String address = device.getAddress();\n"
+    "        if (authenticatedAddresses.add(address)) listener.onPeerAuthenticated(nodeIdText(peerId), peerKey, address);\n"
+    "    }\n",
+    "    @SuppressLint(\"MissingPermission\") private void peerAuthenticated(BluetoothDevice device, LwebHandshake session) {\n"
+    "        if (session == null || listener == null) return;\n"
+    "        byte[] peerId = session.getPeerNodeId(), peerKey = session.getPeerPublicKey();\n"
+    "        if (peerId == null || peerKey == null) return;\n"
+    "        String address = device.getAddress();\n"
+    "        if (authenticatedAddresses.add(address)) listener.onPeerAuthenticated(nodeIdText(peerId), peerKey, address);\n"
+    "    }\n",
+    "session-scoped peer callback",
+)
+ble_replace_roles(
+    "                    if (expectedTargetNodeId != null && !expectedTargetMatched) {\n",
+    "                    if (gatt == g) { gatt = null; centralHandshake = null; }\n"
+    "                    if (expectedTargetNodeId != null && !expectedTargetMatched) {\n",
+    "central session cleanup",
+)
+ble_replace_roles(
+    "        authenticatedAddresses.clear(); subscribedPeers.clear(); serverPeer = null; handshake = null;\n",
+    "        authenticatedAddresses.clear(); subscribedPeers.clear(); serverPeer = null; peripheralHandshake = null; centralHandshake = null;\n",
+    "close both roles",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
