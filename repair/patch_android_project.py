@@ -606,6 +606,25 @@ ble_replace(
     "subscription state",
 )
 ble_replace(
+    '                if (newState == BluetoothProfile.STATE_CONNECTED) { serverPeer = device; status("BLE state: peripheral connected from " + device.getAddress()); }\n'
+    '                if (newState == BluetoothProfile.STATE_DISCONNECTED) status("BLE state: peripheral disconnected");\n',
+    '                if (newState == BluetoothProfile.STATE_CONNECTED) {\n'
+    '                    if (serverPeer != null && !serverPeer.getAddress().equals(device.getAddress())) {\n'
+    '                        status("BLE state: rejecting concurrent peripheral peer; one peer per GATT server session");\n'
+    '                        gattServer.cancelConnection(device);\n'
+    '                        return;\n'
+    '                    }\n'
+    '                    serverPeer = device;\n'
+    '                    handshake = new LwebHandshake(context);\n'
+    '                    status("BLE state: peripheral connected from " + device.getAddress());\n'
+    '                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {\n'
+    '                    subscribedPeers.remove(device.getAddress());\n'
+    '                    if (serverPeer != null && serverPeer.getAddress().equals(device.getAddress())) { serverPeer = null; handshake = null; }\n'
+    '                    status("BLE state: peripheral disconnected");\n'
+    '                }\n',
+    "per-peer server handshake lifecycle",
+)
+ble_replace(
     '            @Override public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {\n',
     '''            @Override public void onDescriptorWriteRequest(BluetoothDevice device, int requestId,
                     BluetoothGattDescriptor descriptor, boolean preparedWrite, boolean responseNeeded,
