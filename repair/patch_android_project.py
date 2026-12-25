@@ -1730,3 +1730,83 @@ ble_replace_gatt_lifecycle(
 )
 ble_path.write_text(ble_source, encoding="utf-8")
 
+
+
+# Fail closed on GATT setup and malformed writes; do not leave a target scan hanging.
+ble_source = ble_path.read_text(encoding="utf-8")
+def ble_replace_failclosed(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1: raise SystemExit(f"BLE failure handling {label}: expected one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace_failclosed(
+    "                if (responseNeeded) gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);\n"
+    "                if (!CONTROL_UUID.equals(characteristic.getUuid()) || value == null || value.length == 0) return;\n",
+    "                if (preparedWrite || offset != 0 || characteristic == null || !CONTROL_UUID.equals(characteristic.getUuid())\n"
+    "                        || value == null || value.length == 0 || value.length > 512) {\n"
+    "                    if (responseNeeded) gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null);\n"
+    "                    return;\n"
+    "                }\n"
+    "                if (responseNeeded) gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);\n",
+    "validate peripheral characteristic writes",
+)
+ble_replace_failclosed(
+    "                    }\n"
+    "                } catch (RuntimeException error) { status(\"Lweb peripheralHandshake rejected: \" + error.getMessage()); }\n",
+    "                    } else {\n"
+    "                        status(\"Lweb peripheralHandshake rejected an unknown message type\");\n"
+    "                        gattServer.cancelConnection(device);\n"
+    "                    }\n"
+    "                } catch (RuntimeException error) {\n"
+    "                    status(\"Lweb peripheralHandshake rejected: \" + error.getMessage());\n"
+    "                    if (gattServer != null) gattServer.cancelConnection(device);\n"
+    "                }\n",
+    "close malformed peripheral handshake",
+)
+ble_replace_failclosed(
+    '                if (statusCode != BluetoothGatt.GATT_SUCCESS) { status("GATT state: service discovery failed " + statusCode); return; }\n',
+    '                if (statusCode != BluetoothGatt.GATT_SUCCESS) { status("GATT state: service discovery failed " + statusCode); g.disconnect(); return; }\n',
+    "service discovery failure",
+)
+ble_replace_failclosed(
+    '                if (characteristic == null) { status("GATT state: Lweb control characteristic missing"); return; }\n',
+    '                if (characteristic == null) { status("GATT state: Lweb control characteristic missing"); g.disconnect(); return; }\n',
+    "missing control characteristic",
+)
+ble_replace_failclosed(
+    "                g.setCharacteristicNotification(characteristic, true);\n",
+    '                if (!g.setCharacteristicNotification(characteristic, true)) { status("GATT state: could not enable notifications"); g.disconnect(); return; }\n',
+    "notification enable failure",
+)
+ble_replace_failclosed(
+    '                if (descriptor == null) { status("GATT state: notification descriptor missing"); return; }\n',
+    '                if (descriptor == null) { status("GATT state: notification descriptor missing"); g.disconnect(); return; }\n',
+    "missing CCCD",
+)
+ble_replace_failclosed(
+    "                descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);\n"
+    "                g.writeDescriptor(descriptor);\n",
+    '                descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);\n'
+    '                if (!g.writeDescriptor(descriptor)) { status("GATT state: CCCD write could not be queued"); g.disconnect(); }\n',
+    "CCCD queue failure",
+)
+ble_replace_failclosed(
+    "                if (CCCD_UUID.equals(descriptor.getUuid()) && statusCode == BluetoothGatt.GATT_SUCCESS) {\n"
+    "                    status(\"Lweb centralHandshake: notifications ready; sending HELLO\"); write(g, g.getService(SERVICE_UUID).getCharacteristic(CONTROL_UUID), centralHandshake.hello());\n"
+    "                }\n",
+    "                if (CCCD_UUID.equals(descriptor.getUuid())) {\n"
+    "                    if (statusCode == BluetoothGatt.GATT_SUCCESS) {\n"
+    "                        status(\\"Lweb centralHandshake: notifications ready; sending HELLO\\");\n"
+    "                        write(g, g.getService(SERVICE_UUID).getCharacteristic(CONTROL_UUID), centralHandshake.hello());\n"
+    "                    } else { status(\\"GATT state: CCCD write failed \\" + statusCode); g.disconnect(); }\n"
+    "                }\n",
+    "CCCD completion failure",
+)
+ble_replace_failclosed(
+    "        } catch (RuntimeException error) { status(\\"Lweb centralHandshake failed: \\" + error.getMessage()); }\n",
+    "        } catch (RuntimeException error) { status(\\"Lweb centralHandshake failed: \\" + error.getMessage()); g.disconnect(); }\n",
+    "close malformed central handshake",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
