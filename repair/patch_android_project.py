@@ -1636,3 +1636,97 @@ ble_replace_sessions(
 )
 ble_path.write_text(ble_source, encoding="utf-8")
 
+
+
+# Wait for Android's asynchronous GATT service-added callback before advertising,
+# and own/stop the advertiser as part of the controller lifecycle.
+ble_source = ble_path.read_text(encoding="utf-8")
+def ble_replace_gatt_lifecycle(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1: raise SystemExit(f"BLE GATT lifecycle {label}: expected one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace_gatt_lifecycle(
+    "    private BluetoothGattServer gattServer;\n",
+    "    private BluetoothGattServer gattServer;\n"
+    "    private BluetoothLeAdvertiser advertiser;\n"
+    "    private AdvertiseCallback advertiseCallback;\n"
+    "    private AdvertiseData advertiseData;\n"
+    "    private AdvertiseSettings advertiseSettings;\n",
+    "advertiser state",
+)
+ble_replace_gatt_lifecycle(
+    "    public void startPeripheral() {\n        if (adapter == null || !adapter.isEnabled())",
+    "    public void startPeripheral() {\n        if (gattServer != null || advertiser != null) { status(\"BLE peripheral is already running\"); return; }\n"
+    "        if (adapter == null || !adapter.isEnabled())",
+    "prevent duplicate peripheral startup",
+)
+ble_replace_gatt_lifecycle(
+    "        BluetoothLeAdvertiser advertiser = adapter.getBluetoothLeAdvertiser();\n",
+    "        advertiser = adapter.getBluetoothLeAdvertiser();\n",
+    "retain advertiser instance",
+)
+ble_replace_gatt_lifecycle(
+    "        gattServer = manager.openGattServer(context, new BluetoothGattServerCallback() {\n",
+    "        gattServer = manager.openGattServer(context, new BluetoothGattServerCallback() {\n"
+    "            @Override public void onServiceAdded(int statusCode, BluetoothGattService service) {\n"
+    "                if (!SERVICE_UUID.equals(service.getUuid())) return;\n"
+    "                if (statusCode == BluetoothGatt.GATT_SUCCESS) startAdvertising();\n"
+    "                else { status(\"BLE GATT service registration failed: \" + statusCode); stopPeripheral(); }\n"
+    "            }\n",
+    "wait for service registration",
+)
+old_advertise = """        if (gattServer == null || !gattServer.addService(service)) { status("BLE state: could not open the Lweb GATT service"); return; }
+        AdvertiseData data = new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(SERVICE_UUID)).setIncludeDeviceName(false).build();
+        AdvertiserCallback callback = new AdvertiserCallback();
+        advertiser.startAdvertising(new AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY).setConnectable(true).setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).build(), data, callback);"""
+new_advertise = """        advertiseData = new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(SERVICE_UUID)).setIncludeDeviceName(false).build();
+        advertiseSettings = new AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setConnectable(true).setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).build();
+        if (gattServer == null || !gattServer.addService(service)) {
+            status("BLE state: could not register the Lweb GATT service");
+            stopPeripheral();
+            return;
+        }"""
+ble_replace_gatt_lifecycle(old_advertise, new_advertise, "defer advertising until service added")
+ble_replace_gatt_lifecycle(
+    "    private final class AdvertiserCallback extends AdvertiseCallback {\n",
+    "    @SuppressLint(\\"MissingPermission\\") private void startAdvertising() {\n"
+    "        if (advertiser == null || advertiseData == null || advertiseSettings == null || gattServer == null) {\n"
+    "            status(\\"BLE advertising skipped: peripheral resources are not ready\\"); return;\n"
+    "        }\n"
+    "        advertiseCallback = new AdvertiserCallback();\n"
+    "        try { advertiser.startAdvertising(advertiseSettings, advertiseData, advertiseCallback); }\n"
+    "        catch (RuntimeException error) { status(\\"BLE advertising failed: \\" + error.getMessage()); stopPeripheral(); }\n"
+    "    }\n\n"
+    "    @SuppressLint(\\"MissingPermission\\") private void stopPeripheral() {\n"
+    "        if (advertiser != null && advertiseCallback != null) {\n"
+    "            try { advertiser.stopAdvertising(advertiseCallback); } catch (RuntimeException error) { status(\\"BLE stop advertising: \\" + error.getMessage()); }\n"
+    "        }\n"
+    "        advertiseCallback = null; advertiser = null; advertiseData = null; advertiseSettings = null;\n"
+    "        if (gattServer != null) { gattServer.close(); gattServer = null; }\n"
+    "        serverPeer = null; peripheralHandshake = null; subscribedPeers.clear();\n"
+    "    }\n\n"
+    "    private final class AdvertiserCallback extends AdvertiseCallback {\n",
+    "advertiser lifecycle helpers",
+)
+ble_replace_gatt_lifecycle(
+    "        @Override public void onStartFailure(int errorCode) { status(\\"BLE state: advertising failed: \\" + errorCode); }\n",
+    "        @Override public void onStartFailure(int errorCode) { status(\\"BLE state: advertising failed: \\" + errorCode); stopPeripheral(); }\n",
+    "stop after advertising failure",
+)
+ble_replace_gatt_lifecycle(
+    "        if (gattServer != null) { gattServer.close(); gattServer = null; }\n"
+    "        if (listener != null) for (String address : new HashSet<>(authenticatedSessionsByAddress.keySet())) listener.onPeerDisconnected(address);\n",
+    "        stopPeripheral();\n"
+    "        if (listener != null) for (String address : new HashSet<>(authenticatedSessionsByAddress.keySet())) listener.onPeerDisconnected(address);\n",
+    "close peripheral resources",
+)
+ble_replace_gatt_lifecycle(
+    "    @SuppressLint(\\"MissingPermission\\") public void close() {\n",
+    "    @SuppressLint(\\"MissingPermission\\") public synchronized void close() {\n",
+    "serialize close against peer callbacks",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
