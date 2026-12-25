@@ -845,7 +845,7 @@ ble_replace_lifecycle(
     '                        byte[] response = handshake.response(value);\n'
     '                        notifyPeer(device, response);\n'
     '                        peerAuthenticated(device);\n'
-    '                        status("Lweb handshake: RESPONSE sent; authenticated encounter established");\n',
+    '                        status("Lweb peripheralHandshake: RESPONSE sent; authenticated encounter established");\n',
     "peripheral authenticated event",
 )
 ble_replace_lifecycle(
