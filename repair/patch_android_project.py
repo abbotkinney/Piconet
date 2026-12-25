@@ -424,3 +424,329 @@ if text.count("rootProject.name = 'LwebLauncher'") != 1:
 settings.write_text(text.replace("rootProject.name = 'LwebLauncher'", "rootProject.name = 'Piconet'"), encoding="utf-8")
 
 print("Applied Piconet branding, compact navigation, persistent local peer names, and peer-name validation tests.")
+
+
+# Repair the signed HELLO/CHALLENGE/RESPONSE exchange. The previous parser used
+# impossible minimum lengths and compared the verifier nonce with the prover nonce.
+handshake_path = root / "app/src/main/java/org/lweb/launcher/LwebHandshake.java"
+handshake = handshake_path.read_text(encoding="utf-8")
+
+def hs_replace(old: str, new: str, label: str) -> None:
+    global handshake
+    count = handshake.count(old)
+    if count != 1:
+        raise SystemExit(f"handshake {label}: expected exactly one match, found {count}")
+    handshake = handshake.replace(old, new, 1)
+
+hs_replace(
+    "import java.security.SecureRandom;\n",
+    "import java.security.SecureRandom;\nimport java.util.Arrays;\nimport java.util.function.LongSupplier;\n",
+    "testable dependencies",
+)
+hs_replace(
+    "    private final Context context;\n    private final byte[] nodeId;\n    private final byte[] publicKey;\n    private final byte[] privateKey;\n    private final SecureRandom random = new SecureRandom();\n    private byte[] verifierNonce;\n    private long sequence = 1;\n    private byte[] challengeTranscript;\n    private byte[] challengePath;\n",
+    "    private final byte[] nodeId;\n    private final byte[] publicKey;\n    private final byte[] privateKey;\n    private final SecureRandom random;\n    private final LongSupplier clock;\n    private byte[] peerNodeId;\n    private byte[] peerPublicKey;\n    private byte[] verifierNonce;\n    private long sequence = 1;\n    private byte[] challengeTranscript;\n    private byte[] challengePath;\n    private long challengeExpiryMillis;\n",
+    "handshake state",
+)
+hs_replace(
+    "    public LwebHandshake(Context context) {\n        this.context = context.getApplicationContext();\n        this.nodeId = LwebIdentity.nodeIdBytes(context);\n        this.publicKey = LwebIdentity.getPublicKey(context);\n        this.privateKey = LwebIdentity.getPrivateKey(context);\n    }\n",
+    "    public LwebHandshake(Context context) {\n        this(LwebIdentity.nodeIdBytes(context), LwebIdentity.getPublicKey(context), LwebIdentity.getPrivateKey(context), new SecureRandom(), System::currentTimeMillis);\n    }\n\n"
+    "    LwebHandshake(byte[] nodeId, byte[] publicKey, byte[] privateKey, SecureRandom random, LongSupplier clock) {\n"
+    "        if (nodeId == null || nodeId.length != 16 || publicKey == null || publicKey.length != 32 || privateKey == null || privateKey.length != 32 || random == null || clock == null)\n"
+    "            throw new IllegalArgumentException(\"invalid handshake configuration\");\n"
+    "        if (!MessageDigest.isEqual(nodeId, hash16(publicKey))) throw new IllegalArgumentException(\"local identity mismatch\");\n"
+    "        this.nodeId = nodeId.clone(); this.publicKey = publicKey.clone(); this.privateKey = privateKey.clone();\n"
+    "        this.random = random; this.clock = clock;\n"
+    "    }\n",
+    "injectable handshake constructor",
+)
+hs_replace("long now = System.currentTimeMillis();", "long now = clock.getAsLong();", "clock source in HELLO")
+hs_replace(
+    "    public byte[] challenge(byte[] proverNodeId, String resourcePath) {\n"
+    "        byte[] path = resourcePath.getBytes(StandardCharsets.UTF_8);\n",
+    "    public byte[] acceptHello(byte[] message) {\n"
+    "        if (message == null || message.length != 151 || (message[0] & 255) != HELLO) throw new IllegalArgumentException(\"malformed HELLO length or type\");\n"
+    "        byte[] body = bodyWithoutSignature(message);\n"
+    "        byte[] id = slice(body, 0, 16), key = slice(body, 16, 32);\n"
+    "        if (body[48] != 0 || !MessageDigest.isEqual(id, hash16(key))) throw new IllegalArgumentException(\"malformed HELLO identity\");\n"
+    "        byte[] transcript = transcript(HELLO, body);\n"
+    "        byte[] signature = slice(message, message.length - 64, 64);\n"
+    "        if (!Ed25519.verify(signature, 0, key, 0, transcript, 0, transcript.length)) throw new IllegalArgumentException(\"HELLO signature invalid\");\n"
+    "        long issuedAt = ByteBuffer.wrap(body, 69, 8).order(ByteOrder.BIG_ENDIAN).getLong();\n"
+    "        int lifetime = ByteBuffer.wrap(body, 77, 4).order(ByteOrder.BIG_ENDIAN).getInt();\n"
+    "        long now = clock.getAsLong();\n"
+    "        if (lifetime < 1 || lifetime > 120 || issuedAt > now + 30000L || now - issuedAt > lifetime * 1000L + 30000L) throw new IllegalArgumentException(\"HELLO timestamp invalid\");\n"
+    "        if (MessageDigest.isEqual(id, nodeId)) throw new IllegalArgumentException(\"self connection rejected\");\n"
+    "        if (peerNodeId != null && !MessageDigest.isEqual(peerNodeId, id)) throw new IllegalArgumentException(\"peer identity changed during handshake\");\n"
+    "        peerNodeId = id; peerPublicKey = key;\n"
+    "        return id.clone();\n"
+    "    }\n\n"
+    "    public byte[] getPeerNodeId() { return peerNodeId == null ? null : peerNodeId.clone(); }\n\n"
+    "    public byte[] challenge(byte[] proverNodeId, String resourcePath) {\n"
+    "        if (peerNodeId == null || proverNodeId == null || !MessageDigest.isEqual(peerNodeId, proverNodeId)) throw new IllegalArgumentException(\"challenge peer does not match signed HELLO\");\n"
+    "        byte[] path = resourcePath.getBytes(StandardCharsets.UTF_8);\n",
+    "signed HELLO verification and peer pinning",
+)
+hs_replace(
+    "        long now = System.currentTimeMillis();\n"
+    "        ByteBuffer body = ByteBuffer.allocate(49 + 16 + 16 + 8 + 8 + 1 + 1 + path.length + 8).order(ByteOrder.BIG_ENDIAN);\n"
+    "        body.put(nodeId).put(publicKey).put((byte) 0).put(verifierNonce).put(proverNodeId)\n"
+    "                .putLong(now).putLong(now + 30_000).put((byte) 1).put((byte) path.length).put(path).putLong(sequence++);\n"
+    "        challengeTranscript = body.array(); challengePath = path;\n",
+    "        long now = clock.getAsLong();\n"
+    "        challengeExpiryMillis = Math.addExact(now, 30_000L);\n"
+    "        ByteBuffer body = ByteBuffer.allocate(49 + 16 + 16 + 8 + 8 + 1 + 1 + path.length + 8).order(ByteOrder.BIG_ENDIAN);\n"
+    "        body.put(nodeId).put(publicKey).put((byte) 0).put(verifierNonce).put(proverNodeId)\n"
+    "                .putLong(now).putLong(challengeExpiryMillis).put((byte) 1).put((byte) path.length).put(path).putLong(sequence++);\n"
+    "        challengeTranscript = transcript(CHALLENGE, body.array()); challengePath = path.clone();\n",
+    "challenge transcript and expiry",
+)
+start = handshake.index("    public byte[] response(byte[] challengeMessage) {")
+end = handshake.index("    public boolean verifyResponse(", start)
+handshake = handshake[:start] + """    public byte[] response(byte[] challengeMessage) {
+        if (challengeMessage == null || challengeMessage.length < 173 || (challengeMessage[0] & 255) != CHALLENGE)
+            throw new IllegalArgumentException("malformed challenge length or type");
+        byte[] body = bodyWithoutSignature(challengeMessage);
+        byte[] verifierId = slice(body, 0, 16), verifierPublic = slice(body, 16, 32);
+        if (body[48] != 0 || !MessageDigest.isEqual(verifierId, hash16(verifierPublic)))
+            throw new IllegalArgumentException("challenge identity mismatch");
+        if (peerNodeId == null || !MessageDigest.isEqual(peerNodeId, verifierId)
+                || !MessageDigest.isEqual(peerPublicKey, verifierPublic))
+            throw new IllegalArgumentException("challenge signer is not the signed HELLO peer");
+        byte[] challengeTranscript = transcript(CHALLENGE, body);
+        byte[] challengeSignature = slice(challengeMessage, challengeMessage.length - 64, 64);
+        if (!Ed25519.verify(challengeSignature, 0, verifierPublic, 0, challengeTranscript, 0, challengeTranscript.length))
+            throw new IllegalArgumentException("challenge signature invalid");
+        if (!MessageDigest.isEqual(slice(body, 65, 16), nodeId))
+            throw new IllegalArgumentException("challenge is for another node");
+        int pathLength = body[98] & 255;
+        if (pathLength < 1 || pathLength > 64 || body.length != 107 + pathLength)
+            throw new IllegalArgumentException("challenge path length invalid");
+        byte[] path = slice(body, 99, pathLength);
+        String pathText = new String(path, StandardCharsets.US_ASCII);
+        if (!Arrays.equals(path, pathText.getBytes(StandardCharsets.US_ASCII)) || !pathText.startsWith("/") || pathText.contains(".."))
+            throw new IllegalArgumentException("challenge path invalid");
+        long issuedAt = ByteBuffer.wrap(body, 81, 8).order(ByteOrder.BIG_ENDIAN).getLong();
+        long expiresAt = ByteBuffer.wrap(body, 89, 8).order(ByteOrder.BIG_ENDIAN).getLong();
+        long now = clock.getAsLong();
+        if (issuedAt > now + 30_000L || expiresAt <= now || expiresAt <= issuedAt || expiresAt - issuedAt > 60_000L)
+            throw new IllegalArgumentException("challenge expired or timestamp invalid");
+        if ((body[97] & 255) != 1) throw new IllegalArgumentException("challenge transport invalid");
+        long challengeSequence = ByteBuffer.wrap(body, 99 + pathLength, 8).order(ByteOrder.BIG_ENDIAN).getLong();
+        if (challengeSequence < 1) throw new IllegalArgumentException("challenge sequence invalid");
+
+        byte[] proverNonce = new byte[16]; random.nextBytes(proverNonce);
+        byte[] challengeHash;
+        try { challengeHash = MessageDigest.getInstance("SHA-256").digest(challengeTranscript); }
+        catch (Exception error) { throw new IllegalStateException("SHA-256 unavailable", error); }
+        ByteBuffer response = ByteBuffer.allocate(49 + 16 + 16 + 8 + 8 + 32 + 1 + 1 + pathLength).order(ByteOrder.BIG_ENDIAN);
+        response.put(nodeId).put(publicKey).put((byte) 0).put(verifierId).put(proverNonce)
+                .putLong(now).putLong(expiresAt).put(challengeHash).put((byte) 0).put((byte) pathLength).put(path);
+        return signed(RESPONSE, response.array());
+    }
+
+""" + handshake[end:]
+start = handshake.index("    public boolean verifyResponse(")
+end = handshake.index("    public static byte[] nodeIdFromMessage(", start)
+handshake = handshake[:start] + """    public boolean verifyResponse(byte[] responseMessage, byte[] expectedProverId) {
+        if (challengeTranscript == null || challengePath == null || peerNodeId == null
+                || responseMessage == null || responseMessage.length < 197
+                || (responseMessage[0] & 255) != RESPONSE || expectedProverId == null) return false;
+        try {
+            byte[] body = bodyWithoutSignature(responseMessage);
+            byte[] proverId = slice(body, 0, 16), proverPublic = slice(body, 16, 32);
+            if (body[48] != 0 || !MessageDigest.isEqual(proverId, hash16(proverPublic))
+                    || !MessageDigest.isEqual(proverId, expectedProverId)
+                    || !MessageDigest.isEqual(proverId, peerNodeId)
+                    || !MessageDigest.isEqual(proverPublic, peerPublicKey)) return false;
+            if (!MessageDigest.isEqual(slice(body, 49, 16), nodeId)) return false;
+            int pathLength = body[130] & 255;
+            if (pathLength < 1 || pathLength > 64 || body.length != 131 + pathLength) return false;
+            if ((body[129] & 255) != 0 || !MessageDigest.isEqual(slice(body, 131, pathLength), challengePath)) return false;
+            byte[] expectedHash;
+            try { expectedHash = MessageDigest.getInstance("SHA-256").digest(challengeTranscript); }
+            catch (Exception error) { throw new IllegalStateException("SHA-256 unavailable", error); }
+            if (!MessageDigest.isEqual(slice(body, 97, 32), expectedHash)) return false;
+            long expiresAt = ByteBuffer.wrap(body, 89, 8).order(ByteOrder.BIG_ENDIAN).getLong();
+            long responseTime = ByteBuffer.wrap(body, 81, 8).order(ByteOrder.BIG_ENDIAN).getLong();
+            long now = clock.getAsLong();
+            if (expiresAt != challengeExpiryMillis || now > expiresAt || responseTime > now + 30_000L || responseTime > expiresAt) return false;
+            byte[] signature = slice(responseMessage, responseMessage.length - 64, 64);
+            byte[] signedTranscript = transcript(RESPONSE, body);
+            if (!Ed25519.verify(signature, 0, proverPublic, 0, signedTranscript, 0, signedTranscript.length)) return false;
+            verifierNonce = null; challengeTranscript = null; challengePath = null; challengeExpiryMillis = 0;
+            return true;
+        } catch (IllegalArgumentException error) {
+            return false;
+        }
+    }
+
+""" + handshake[end:]
+handshake_path.write_text(handshake, encoding="utf-8")
+
+# The GATT server must acknowledge CCCD writes and only notify subscribed peers.
+ble_path = root / "app/src/main/java/org/lweb/launcher/LwebBleController.java"
+ble_source = ble_path.read_text(encoding="utf-8")
+
+def ble_replace(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1:
+        raise SystemExit(f"BLE {label}: expected exactly one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace(
+    "import java.util.HashSet;\nimport java.util.Set;\n",
+    "import java.util.HashSet;\nimport java.util.Set;\nimport java.util.Arrays;\nimport java.util.Collections;\nimport java.util.concurrent.ConcurrentHashMap;\n",
+    "subscription imports",
+)
+ble_replace(
+    "    private BluetoothDevice serverPeer;\n",
+    "    private BluetoothDevice serverPeer;\n    private final Set<String> subscribedPeers = Collections.newSetFromMap(new ConcurrentHashMap<>());\n",
+    "subscription state",
+)
+ble_replace(
+    '            @Override public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {\n',
+    '''            @Override public void onDescriptorWriteRequest(BluetoothDevice device, int requestId,
+                    BluetoothGattDescriptor descriptor, boolean preparedWrite, boolean responseNeeded,
+                    int offset, byte[] value) {
+                int result = BluetoothGatt.GATT_SUCCESS;
+                if (preparedWrite || offset != 0 || descriptor == null || !CCCD_UUID.equals(descriptor.getUuid())
+                        || value == null || (!Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                        && !Arrays.equals(value, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE))) {
+                    result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED;
+                } else {
+                    descriptor.setValue(value);
+                    if (Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) subscribedPeers.add(device.getAddress());
+                    else subscribedPeers.remove(device.getAddress());
+                }
+                if (responseNeeded) gattServer.sendResponse(device, requestId, result, 0, null);
+            }
+            @Override public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
+''',
+    "CCCD write handling",
+)
+ble_replace(
+    '                    if ((value[0] & 0xff) == LwebHandshake.HELLO) {\n                        status("Lweb handshake: HELLO received; sending HELLO"); notifyPeer(device, handshake.hello());\n',
+    '                    if ((value[0] & 0xff) == LwebHandshake.HELLO) {\n                        byte[] peerId = handshake.acceptHello(value);\n                        status("Lweb handshake: signed HELLO verified for " + nodeIdText(peerId) + "; sending HELLO");\n                        notifyPeer(device, handshake.hello());\n',
+    "verify peripheral HELLO",
+)
+ble_replace(
+    '                byte[] peerNodeIdBytes = LwebHandshake.nodeIdFromMessage(value);\n',
+    '                byte[] peerNodeIdBytes = handshake.acceptHello(value);\n',
+    "verify central HELLO",
+)
+ble_replace(
+    '                boolean valid = handshake.verifyResponse(value, LwebHandshake.nodeIdFromMessage(value));\n',
+    '                boolean valid = handshake.verifyResponse(value, handshake.getPeerNodeId());\n',
+    "bind response to verified peer",
+)
+ble_replace(
+    '    @SuppressLint("MissingPermission") private void notifyPeer(BluetoothDevice device, byte[] value) { serverControl.setValue(value); gattServer.notifyCharacteristicChanged(device, serverControl, false, value); }\n',
+    '''    @SuppressLint("MissingPermission") private void notifyPeer(BluetoothDevice device, byte[] value) {
+        if (gattServer == null || serverControl == null || !subscribedPeers.contains(device.getAddress())) {
+            status("BLE notify skipped: peer has not enabled the control-characteristic subscription");
+            return;
+        }
+        serverControl.setValue(value);
+        if (Build.VERSION.SDK_INT >= 33) {
+            int result = gattServer.notifyCharacteristicChanged(device, serverControl, false, value);
+            if (result != 0) status("BLE notify failed with status " + result);
+        } else {
+            boolean queued = gattServer.notifyCharacteristicChanged(device, serverControl, false);
+            if (!queued) status("BLE notify could not be queued");
+        }
+    }
+''',
+    "API-compatible subscribed notifications",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
+handshake_test = root / "app/src/test/java/org/lweb/launcher/LwebHandshakeTest.java"
+handshake_test.write_text("""package org.lweb.launcher;
+
+import static org.junit.Assert.*;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicLong;
+import org.bouncycastle.math.ec.rfc8032.Ed25519;
+import org.junit.Test;
+
+public class LwebHandshakeTest {
+    private static final class Identity {
+        final byte[] privateKey = new byte[32], publicKey = new byte[32], nodeId = new byte[16];
+        Identity(int seed) {
+            for (int i = 0; i < privateKey.length; i++) privateKey[i] = (byte) (seed + i);
+            Ed25519.generatePublicKey(privateKey, 0, publicKey, 0);
+            try { System.arraycopy(MessageDigest.getInstance("SHA-256").digest(publicKey), 0, nodeId, 0, 16); }
+            catch (Exception error) { throw new AssertionError(error); }
+        }
+        LwebHandshake handshake(AtomicLong clock) {
+            return new LwebHandshake(nodeId, publicKey, privateKey, new SecureRandom(), clock::get);
+        }
+    }
+
+    @Test public void signedHelloChallengeResponseAuthenticatesBothIdentities() {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        Identity alice = new Identity(1), bob = new Identity(41);
+        LwebHandshake a = alice.handshake(clock), b = bob.handshake(clock);
+        assertArrayEquals(alice.nodeId, b.acceptHello(a.hello()));
+        assertArrayEquals(bob.nodeId, a.acceptHello(b.hello()));
+        byte[] response = b.response(a.challenge(bob.nodeId, "/status"));
+        assertTrue(a.verifyResponse(response, bob.nodeId));
+        assertFalse(a.verifyResponse(response, bob.nodeId));
+    }
+
+    @Test public void helloRejectsAlteredSignatureAndIdentity() {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        Identity alice = new Identity(2), bob = new Identity(52);
+        byte[] signature = alice.handshake(clock).hello(); signature[signature.length - 1] ^= 1;
+        assertThrows(IllegalArgumentException.class, () -> bob.handshake(clock).acceptHello(signature));
+        byte[] identity = alice.handshake(clock).hello(); identity[1] ^= 1;
+        assertThrows(IllegalArgumentException.class, () -> bob.handshake(clock).acceptHello(identity));
+    }
+
+    @Test public void challengeCannotTargetAnIdentityOtherThanVerifiedHelloPeer() {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        Identity alice = new Identity(3), bob = new Identity(63), mallory = new Identity(83);
+        LwebHandshake a = alice.handshake(clock);
+        a.acceptHello(bob.handshake(clock).hello());
+        assertThrows(IllegalArgumentException.class, () -> a.challenge(mallory.nodeId, "/status"));
+    }
+
+    @Test public void challengeRejectsTamperingAndExpiry() {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        Identity alice = new Identity(4), bob = new Identity(74);
+        LwebHandshake a = alice.handshake(clock), b = bob.handshake(clock);
+        b.acceptHello(a.hello()); a.acceptHello(b.hello());
+        byte[] altered = a.challenge(bob.nodeId, "/status"); altered[20] ^= 1;
+        assertThrows(IllegalArgumentException.class, () -> b.response(altered));
+        byte[] expired = a.challenge(bob.nodeId, "/status");
+        clock.addAndGet(31_000L);
+        assertThrows(IllegalArgumentException.class, () -> b.response(expired));
+    }
+
+    @Test public void responseMustBindToChallengeAndExpectedPeer() {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        Identity alice = new Identity(5), bob = new Identity(95), mallory = new Identity(115);
+        LwebHandshake a = alice.handshake(clock), b = bob.handshake(clock);
+        a.acceptHello(b.hello()); b.acceptHello(a.hello());
+        byte[] response = b.response(a.challenge(bob.nodeId, "/status"));
+        byte[] altered = response.clone(); altered[100] ^= 1;
+        assertFalse(a.verifyResponse(altered, bob.nodeId));
+        assertFalse(a.verifyResponse(response, mallory.nodeId));
+        assertTrue(a.verifyResponse(response, bob.nodeId));
+    }
+
+    @Test public void malformedPathsAreRejected() {
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        Identity alice = new Identity(6), bob = new Identity(126);
+        LwebHandshake a = alice.handshake(clock);
+        a.acceptHello(bob.handshake(clock).hello());
+        assertThrows(IllegalArgumentException.class, () -> a.challenge(bob.nodeId, "/../private"));
+        assertThrows(IllegalArgumentException.class, () -> a.challenge(bob.nodeId, "/bad path"));
+    }
+}
+""", encoding="utf-8")
+
+print("Applied signed handshake validation, peer binding, GATT notification subscription handling, and handshake regression tests.")
