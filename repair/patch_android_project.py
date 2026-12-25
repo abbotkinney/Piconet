@@ -1050,3 +1050,66 @@ ble_replace_roles(
 )
 ble_path.write_text(ble_source, encoding="utf-8")
 
+
+
+# Treat a queued server notification as a required part of the GATT handshake.
+ble_source = ble_path.read_text(encoding="utf-8")
+def ble_replace_notify(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1:
+        raise SystemExit(f"BLE notification {label}: expected exactly one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace_notify(
+    "    @SuppressLint(\"MissingPermission\") private void notifyPeer(BluetoothDevice device, byte[] value) {\n"
+    "        if (gattServer == null || serverControl == null || !subscribedPeers.contains(device.getAddress())) {\n"
+    "            status(\"BLE notify skipped: peer has not enabled the control-characteristic subscription\");\n"
+    "            return;\n"
+    "        }\n"
+    "        serverControl.setValue(value);\n"
+    "        if (Build.VERSION.SDK_INT >= 33) {\n"
+    "            int result = gattServer.notifyCharacteristicChanged(device, serverControl, false, value);\n"
+    "            if (result != 0) status(\"BLE notify failed with status \" + result);\n"
+    "        } else {\n"
+    "            boolean queued = gattServer.notifyCharacteristicChanged(device, serverControl, false);\n"
+    "            if (!queued) status(\"BLE notify could not be queued\");\n"
+    "        }\n"
+    "    }\n",
+    "    @SuppressLint(\"MissingPermission\") private boolean notifyPeer(BluetoothDevice device, byte[] value) {\n"
+    "        if (gattServer == null || serverControl == null || !subscribedPeers.contains(device.getAddress())) {\n"
+    "            status(\"BLE notify skipped: peer has not enabled the control-characteristic subscription\");\n"
+    "            return false;\n"
+    "        }\n"
+    "        serverControl.setValue(value);\n"
+    "        if (Build.VERSION.SDK_INT >= 33) {\n"
+    "            int result = gattServer.notifyCharacteristicChanged(device, serverControl, false, value);\n"
+    "            if (result != 0) status(\"BLE notify failed with status \" + result);\n"
+    "            return result == 0;\n"
+    "        }\n"
+    "        boolean queued = gattServer.notifyCharacteristicChanged(device, serverControl, false);\n"
+    "        if (!queued) status(\"BLE notify could not be queued\");\n"
+    "        return queued;\n"
+    "    }\n",
+    "boolean notification result",
+)
+ble_replace_notify(
+    "                        notifyPeer(device, peripheralHandshake.hello());\n",
+    "                        if (!notifyPeer(device, peripheralHandshake.hello())) { status(\"BLE HELLO notification failed; closing peer session\"); gattServer.cancelConnection(device); }\n",
+    "HELLO notification failure",
+)
+ble_replace_notify(
+    "                        notifyPeer(device, response);\n"
+    "                        peerAuthenticated(device, peripheralHandshake);\n"
+    "                        status(\"Lweb handshake: RESPONSE sent; authenticated encounter established\");\n",
+    "                        if (notifyPeer(device, response)) {\n"
+    "                            peerAuthenticated(device, peripheralHandshake);\n"
+    "                            status(\"Lweb handshake: RESPONSE queued; peer identity verified\");\n"
+    "                        } else {\n"
+    "                            status(\"BLE RESPONSE notification failed; closing peer session\");\n"
+    "                            gattServer.cancelConnection(device);\n"
+    "                        }\n",
+    "RESPONSE notification failure",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
