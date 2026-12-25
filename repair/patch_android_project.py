@@ -817,7 +817,7 @@ ble_replace_lifecycle(
 ble_replace_lifecycle(
     "    private void status(String message) { if (listener != null) listener.onStatus(message); }\n",
     "    private void status(String message) { if (listener != null) listener.onStatus(message); }\n"
-    "    @SuppressLint(\\"MissingPermission\\") private void peerAuthenticated(BluetoothDevice device) {\n"
+    "    @SuppressLint(\"MissingPermission\") private void peerAuthenticated(BluetoothDevice device) {\n"
     "        if (handshake == null || listener == null) return;\n"
     "        byte[] peerId = handshake.getPeerNodeId(), peerKey = handshake.getPeerPublicKey();\n"
     "        if (peerId == null || peerKey == null) return;\n"
@@ -862,8 +862,8 @@ ble_replace_lifecycle(
     "central authenticated event",
 )
 ble_replace_lifecycle(
-    "    @SuppressLint(\\"MissingPermission\\") public void close() { if (scanner != null && activeScanCallback != null) scanner.stopScan(activeScanCallback); if (gatt != null) gatt.close(); if (gattServer != null) gattServer.close(); }\n",
-    "    @SuppressLint(\\"MissingPermission\\") public void close() {\n"
+    "    @SuppressLint(\"MissingPermission\") public void close() { if (scanner != null && activeScanCallback != null) scanner.stopScan(activeScanCallback); if (gatt != null) gatt.close(); if (gattServer != null) gattServer.close(); }\n",
+    "    @SuppressLint(\"MissingPermission\") public void close() {\n"
     "        if (scanner != null && activeScanCallback != null) scanner.stopScan(activeScanCallback);\n"
     "        if (gatt != null) { gatt.disconnect(); gatt.close(); gatt = null; }\n"
     "        if (gattServer != null) { gattServer.close(); gattServer = null; }\n"
