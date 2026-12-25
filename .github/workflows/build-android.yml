@@ -6,6 +6,7 @@ on:
       - repair/build-android-diagnostic
     paths:
       - "21-lweb-aware-gatt-chat-ux-android-studio-project.zip"
+      - "repair/patch_android_project.py"
       - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
