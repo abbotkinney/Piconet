@@ -112,6 +112,26 @@ jobs:
             echo "::error::The Android project ZIP has no Gradle wrapper."
             exit 1
           fi
+      - name: Sign APK with original private keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Add ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD repository secrets before running this workflow."
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/lweb-original-signing-keystore.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          NEW_APK="$(find "$PROJECT_DIR" -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)"
+          test -s "$KEYSTORE" && test -n "$NEW_APK" && test -x "$APKSIGNER"
+          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-type PKCS12 --ks-key-alias androiddebugkey --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD "$NEW_APK"
+          "$APKSIGNER" verify --verbose "$NEW_APK"
+          rm -f "$KEYSTORE"
       - name: Verify package IDs and APK signing certificates
         shell: bash
         run: |
