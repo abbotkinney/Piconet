@@ -1522,9 +1522,10 @@ main_replace_chat(
     "    }\n",
     "chat message rendering",
 )
-main_replace_chat('wifi.setListener(this::append);',
-    'wifi.setListener(new LwebWifiDirectController.Listener() { @Override public void onStatus(String m) { runOnUiThread(() -> append(m)); } @Override public void onMessage(String m) { appendChatMessage("PEER: " + m); } });',
-    "Wi-Fi Direct listener")
+old_wifi_listener = 'wifi.setListener(this::append);'
+new_wifi_listener = 'wifi.setListener(new LwebWifiDirectController.Listener() { @Override public void onStatus(String m) { runOnUiThread(() -> append(m)); } @Override public void onMessage(String m) { appendChatMessage("PEER: " + m); } });'
+if main.count(old_wifi_listener) != 2: raise SystemExit("expected two Wi-Fi Direct listener registrations")
+main = main.replace(old_wifi_listener, new_wifi_listener)
 main_replace_chat('wifiAware.setListener(this::append);',
     'wifiAware.setListener(new LwebWifiAwareController.Listener() { @Override public void onStatus(String m) { runOnUiThread(() -> append(m)); } @Override public void onMessage(String m) { appendChatMessage("PEER: " + m); } });',
     "Wi-Fi Aware listener")
