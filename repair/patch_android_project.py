@@ -1101,7 +1101,7 @@ ble_replace_notify(
 ble_replace_notify(
     "                        notifyPeer(device, response);\n"
     "                        peerAuthenticated(device, peripheralHandshake);\n"
-    "                        status(\"Lweb handshake: RESPONSE sent; authenticated encounter established\");\n",
+    "                        status(\"Lweb peripheralHandshake: RESPONSE sent; authenticated encounter established\");\n",
     "                        if (notifyPeer(device, response)) {\n"
     "                            peerAuthenticated(device, peripheralHandshake);\n"
     "                            status(\"Lweb handshake: RESPONSE queued; peer identity verified\");\n"
