@@ -272,39 +272,52 @@ import java.util.Locale;
 
 /** Stores local-only, human-readable labels for remote Bluetooth peers. */
 public final class PeerNameStore {
+    interface Backend {
+        String get(String key);
+        void put(String key, String value);
+        void remove(String key);
+    }
+
     private static final String PREFS = "piconet_peer_names";
     private static final String PREFIX = "peer_";
     private static final int MAX_NAME_LENGTH = 40;
-    private final SharedPreferences preferences;
+    private final Backend backend;
 
     public PeerNameStore(Context context) {
-        this(context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE));
+        SharedPreferences preferences = context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.backend = new Backend() {
+            @Override public String get(String key) { return preferences.getString(key, null); }
+            @Override public void put(String key, String value) { preferences.edit().putString(key, value).apply(); }
+            @Override public void remove(String key) { preferences.edit().remove(key).apply(); }
+        };
     }
 
-    PeerNameStore(SharedPreferences preferences) {
-        if (preferences == null) throw new IllegalArgumentException("preferences must not be null");
-        this.preferences = preferences;
+    PeerNameStore(Backend backend) {
+        if (backend == null) throw new IllegalArgumentException("backend must not be null");
+        this.backend = backend;
     }
 
     public String getName(String bluetoothAddress, String advertisedName) {
-        String alias = preferences.getString(keyFor(bluetoothAddress), null);
-        if (alias != null) return alias;
-        if (advertisedName != null && !advertisedName.trim().isEmpty()) return advertisedName.trim();
-        return "Nearby device";
+        return displayName(backend.get(keyFor(bluetoothAddress)), advertisedName);
     }
 
     /** Empty alias removes the local override and restores the advertised/default name. */
     public void setName(String bluetoothAddress, String alias) {
         String key = keyFor(bluetoothAddress);
         String normalized = normalize(alias);
-        SharedPreferences.Editor editor = preferences.edit();
-        if (normalized.isEmpty()) editor.remove(key);
-        else editor.putString(key, normalized);
-        editor.apply();
+        if (normalized.isEmpty()) backend.remove(key);
+        else backend.put(key, normalized);
     }
 
     public String getAlias(String bluetoothAddress) {
-        return preferences.getString(keyFor(bluetoothAddress), null);
+        return backend.get(keyFor(bluetoothAddress));
+    }
+
+    static String displayName(String alias, String advertisedName) {
+        if (alias != null) return alias;
+        if (advertisedName != null && !advertisedName.trim().isEmpty()) return advertisedName.trim();
+        return "Nearby device";
     }
 
     static String normalize(String value) {
@@ -318,7 +331,7 @@ public final class PeerNameStore {
         return normalized;
     }
 
-    private static String keyFor(String address) {
+    static String keyFor(String address) {
         if (address == null || !address.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}"))
             throw new IllegalArgumentException("A valid Bluetooth address is required");
         return PREFIX + address.toUpperCase(Locale.ROOT).replace(':', '_');
@@ -330,18 +343,61 @@ test_path = root / "app/src/test/java/org/lweb/launcher/PeerNameStoreTest.java"
 test_path.write_text("""package org.lweb.launcher;
 
 import org.junit.Test;
+import java.util.HashMap;
+import java.util.Map;
 import static org.junit.Assert.*;
 
 public class PeerNameStoreTest {
-    @Test public void trimsAlias() { assertEquals("Workshop phone", PeerNameStore.normalize("  Workshop phone  ")); }
-    @Test public void nullAndBlankAliasRemoveOverride() {
-        assertEquals("", PeerNameStore.normalize(null));
-        assertEquals("", PeerNameStore.normalize("  \\t  "));
+    private static final String ADDRESS = "a1:b2:c3:d4:e5:f6";
+
+    private static final class MemoryBackend implements PeerNameStore.Backend {
+        final Map<String, String> values = new HashMap<>();
+        @Override public String get(String key) { return values.get(key); }
+        @Override public void put(String key, String value) { values.put(key, value); }
+        @Override public void remove(String key) { values.remove(key); }
     }
+
+    @Test public void savesAndRestoresFriendlyNameAcrossStoreInstances() {
+        MemoryBackend backend = new MemoryBackend();
+        PeerNameStore first = new PeerNameStore(backend);
+        first.setName(ADDRESS, "  Workshop phone  ");
+        PeerNameStore reopened = new PeerNameStore(backend);
+        assertEquals("Workshop phone", reopened.getName(ADDRESS, "BLE-7F3A"));
+        assertEquals("Workshop phone", reopened.getAlias(ADDRESS));
+    }
+
+    @Test public void blankAliasRestoresBroadcastName() {
+        MemoryBackend backend = new MemoryBackend();
+        PeerNameStore store = new PeerNameStore(backend);
+        store.setName(ADDRESS, "Desk sensor");
+        store.setName(ADDRESS, "   ");
+        assertNull(store.getAlias(ADDRESS));
+        assertEquals("Sensor-X", store.getName(ADDRESS, " Sensor-X "));
+    }
+
+    @Test public void missingBroadcastNameHasReadableFallback() {
+        assertEquals("Nearby device", PeerNameStore.displayName(null, null));
+        assertEquals("Nearby device", PeerNameStore.displayName(null, "  "));
+    }
+
+    @Test public void bluetoothAddressKeyIsCaseInsensitive() {
+        assertEquals(PeerNameStore.keyFor(ADDRESS), PeerNameStore.keyFor("A1:B2:C3:D4:E5:F6"));
+    }
+
+    @Test public void rejectsMalformedBluetoothAddresses() {
+        try { PeerNameStore.keyFor("not-an-address"); fail("expected invalid address rejection"); }
+        catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("Bluetooth address")); }
+    }
+
+    @Test public void acceptsFortyCharacterName() {
+        assertEquals(40, PeerNameStore.normalize("1234567890123456789012345678901234567890").length());
+    }
+
     @Test public void rejectsOverlongAlias() {
         try { PeerNameStore.normalize("12345678901234567890123456789012345678901"); fail("expected length rejection"); }
         catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("40")); }
     }
+
     @Test public void rejectsControlCharacters() {
         try { PeerNameStore.normalize("phone\\nname"); fail("expected control-character rejection"); }
         catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("control")); }
