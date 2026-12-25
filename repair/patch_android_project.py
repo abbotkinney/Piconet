@@ -1947,3 +1947,54 @@ ble_source = ble_source.replace("Lweb peripheralHandshake", "Lweb handshake")
 ble_source = ble_source.replace("Lweb centralHandshake", "Lweb handshake")
 ble_path.write_text(ble_source, encoding="utf-8")
 
+
+
+# Guard Android service/connection acquisition failures and avoid scanning into a busy GATT slot.
+ble_source = ble_path.read_text(encoding="utf-8")
+def ble_replace_platform(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1: raise SystemExit(f"BLE platform guard {label}: expected one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace_platform(
+    "        BluetoothManager manager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);\n"
+    "        gattServer = manager.openGattServer(context, new BluetoothGattServerCallback() {\n",
+    "        BluetoothManager manager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);\n"
+    "        if (manager == null) { status(\"BLE state: Bluetooth manager unavailable\"); stopPeripheral(); return; }\n"
+    "        gattServer = manager.openGattServer(context, new BluetoothGattServerCallback() {\n",
+    "BluetoothManager availability",
+)
+ble_replace_platform(
+    "    public void scanAndConnect(final String targetNodeId) {\n",
+    "    public void scanAndConnect(final String targetNodeId) {\n"
+    "        if (gatt != null) { status(\"BLE state: disconnect the current central peer before scanning for another target\"); return; }\n",
+    "avoid scanning with occupied central slot",
+)
+ble_replace_platform(
+    "    public void connectDevice(BluetoothDevice device) {\n",
+    "    public void connectDevice(BluetoothDevice device) {\n"
+    "        if (gatt != null) { status(\"GATT central connection already active; disconnect before selecting another peer\"); return; }\n"
+    "        if (device == null) { status(\"GATT central connection rejected: device is null\"); return; }\n",
+    "manual connection guard",
+)
+ble_replace_platform(
+    "    private void connect(BluetoothDevice device) {\n        if (gatt != null) { status(\"GATT central connection already active; disconnect before selecting another peer\"); return; }\n",
+    "    private void connect(BluetoothDevice device) {\n"
+    "        if (device == null) { status(\"GATT central connection rejected: device is null\"); return; }\n"
+    "        if (gatt != null) { status(\"GATT central connection already active; disconnect before selecting another peer\"); return; }\n",
+    "central device null guard",
+)
+ble_replace_platform(
+    "        }, BluetoothDevice.TRANSPORT_LE);\n    }\n\n    private static String nodeIdText",
+    "        }, BluetoothDevice.TRANSPORT_LE);\n"
+    "        if (gatt == null) {\n"
+    "            centralHandshake = null;\n"
+    "            status(\"GATT central connection could not be started by Android\");\n"
+    "            if (expectedTargetNodeId != null && !expectedTargetMatched) startTargetScan();\n"
+    "        }\n"
+    "    }\n\n    private static String nodeIdText",
+    "connectGatt null result",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
