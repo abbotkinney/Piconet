@@ -136,7 +136,6 @@ replace_once(
     '                    g.disconnect();\n'
     '                    return;\n'
     '                }\n'
-    '                expectedTargetMatched = true;\n'
     '                status("Lweb handshake: requested peer identity matched; sending CHALLENGE");\n'
     '                write(g, characteristic, handshake.challenge(peerNodeIdBytes, "/status"));\n',
     "verify requested node identity",
@@ -667,7 +666,9 @@ ble_replace(
 )
 ble_replace(
     '                boolean valid = handshake.verifyResponse(value, LwebHandshake.nodeIdFromMessage(value));\n',
-    '                boolean valid = handshake.verifyResponse(value, handshake.getPeerNodeId());\n',
+    '                boolean valid = handshake.verifyResponse(value, handshake.getPeerNodeId());\n'
+    '                if (valid) { expectedTargetMatched = true; status("Lweb handshake: AUTHENTICATED · fresh Ed25519 challenge passed"); }\n'
+    '                else { status("Lweb handshake: RESPONSE signature rejected; closing untrusted connection"); g.disconnect(); }\n',
     "bind response to verified peer",
 )
 ble_replace(
