@@ -1402,7 +1402,7 @@ public class LwebRoomFrameCodecTest {
     @Test public void rejectsNewlineCarriageReturnAndOtherControlCharacters() {
         assertThrows(IllegalArgumentException.class, () -> LwebRoomFrameCodec.encode("one\\ntwo"));
         assertThrows(IllegalArgumentException.class, () -> LwebRoomFrameCodec.encode("one\\rtwo"));
-        assertThrows(IllegalArgumentException.class, () -> LwebRoomFrameCodec.encode("one\\u0000two"));
+        assertThrows(IllegalArgumentException.class, () -> LwebRoomFrameCodec.encode("one" + String.valueOf((char) 0) + "two"));
     }
 
     @Test public void rejectsOversizedIncomingFrame() {
