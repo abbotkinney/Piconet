@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the Lweb target-identity regression fix to the unpacked Android project."""
+"""Apply BLE identity fixes and Piconet product/UI changes to the unpacked Android project."""
 from pathlib import Path
 import sys
 
