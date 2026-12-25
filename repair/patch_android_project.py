@@ -1692,17 +1692,17 @@ new_advertise = """        advertiseData = new AdvertiseData.Builder().addServic
 ble_replace_gatt_lifecycle(old_advertise, new_advertise, "defer advertising until service added")
 ble_replace_gatt_lifecycle(
     "    private final class AdvertiserCallback extends AdvertiseCallback {\n",
-    "    @SuppressLint(\\"MissingPermission\\") private void startAdvertising() {\n"
+    "    @SuppressLint(\"MissingPermission\") private void startAdvertising() {\n"
     "        if (advertiser == null || advertiseData == null || advertiseSettings == null || gattServer == null) {\n"
-    "            status(\\"BLE advertising skipped: peripheral resources are not ready\\"); return;\n"
+    "            status(\"BLE advertising skipped: peripheral resources are not ready\"); return;\n"
     "        }\n"
     "        advertiseCallback = new AdvertiserCallback();\n"
     "        try { advertiser.startAdvertising(advertiseSettings, advertiseData, advertiseCallback); }\n"
-    "        catch (RuntimeException error) { status(\\"BLE advertising failed: \\" + error.getMessage()); stopPeripheral(); }\n"
+    "        catch (RuntimeException error) { status(\"BLE advertising failed: \" + error.getMessage()); stopPeripheral(); }\n"
     "    }\n\n"
-    "    @SuppressLint(\\"MissingPermission\\") private void stopPeripheral() {\n"
+    "    @SuppressLint(\"MissingPermission\") private void stopPeripheral() {\n"
     "        if (advertiser != null && advertiseCallback != null) {\n"
-    "            try { advertiser.stopAdvertising(advertiseCallback); } catch (RuntimeException error) { status(\\"BLE stop advertising: \\" + error.getMessage()); }\n"
+    "            try { advertiser.stopAdvertising(advertiseCallback); } catch (RuntimeException error) { status(\"BLE stop advertising: \" + error.getMessage()); }\n"
     "        }\n"
     "        advertiseCallback = null; advertiser = null; advertiseData = null; advertiseSettings = null;\n"
     "        if (gattServer != null) { gattServer.close(); gattServer = null; }\n"
@@ -1712,8 +1712,8 @@ ble_replace_gatt_lifecycle(
     "advertiser lifecycle helpers",
 )
 ble_replace_gatt_lifecycle(
-    "        @Override public void onStartFailure(int errorCode) { status(\\"BLE state: advertising failed: \\" + errorCode); }\n",
-    "        @Override public void onStartFailure(int errorCode) { status(\\"BLE state: advertising failed: \\" + errorCode); stopPeripheral(); }\n",
+    "        @Override public void onStartFailure(int errorCode) { status(\"BLE state: advertising failed: \" + errorCode); }\n",
+    "        @Override public void onStartFailure(int errorCode) { status(\"BLE state: advertising failed: \" + errorCode); stopPeripheral(); }\n",
     "stop after advertising failure",
 )
 ble_replace_gatt_lifecycle(
@@ -1724,8 +1724,8 @@ ble_replace_gatt_lifecycle(
     "close peripheral resources",
 )
 ble_replace_gatt_lifecycle(
-    "    @SuppressLint(\\"MissingPermission\\") public void close() {\n",
-    "    @SuppressLint(\\"MissingPermission\\") public synchronized void close() {\n",
+    "    @SuppressLint(\"MissingPermission\") public void close() {\n",
+    "    @SuppressLint(\"MissingPermission\") public synchronized void close() {\n",
     "serialize close against peer callbacks",
 )
 ble_path.write_text(ble_source, encoding="utf-8")
@@ -1797,15 +1797,15 @@ ble_replace_failclosed(
     "                }\n",
     "                if (CCCD_UUID.equals(descriptor.getUuid())) {\n"
     "                    if (statusCode == BluetoothGatt.GATT_SUCCESS) {\n"
-    "                        status(\\"Lweb centralHandshake: notifications ready; sending HELLO\\");\n"
+    "                        status(\"Lweb centralHandshake: notifications ready; sending HELLO\");\n"
     "                        write(g, g.getService(SERVICE_UUID).getCharacteristic(CONTROL_UUID), centralHandshake.hello());\n"
-    "                    } else { status(\\"GATT state: CCCD write failed \\" + statusCode); g.disconnect(); }\n"
+    "                    } else { status(\"GATT state: CCCD write failed \" + statusCode); g.disconnect(); }\n"
     "                }\n",
     "CCCD completion failure",
 )
 ble_replace_failclosed(
-    "        } catch (RuntimeException error) { status(\\"Lweb centralHandshake failed: \\" + error.getMessage()); }\n",
-    "        } catch (RuntimeException error) { status(\\"Lweb centralHandshake failed: \\" + error.getMessage()); g.disconnect(); }\n",
+    "        } catch (RuntimeException error) { status(\"Lweb centralHandshake failed: \" + error.getMessage()); }\n",
+    "        } catch (RuntimeException error) { status(\"Lweb centralHandshake failed: \" + error.getMessage()); g.disconnect(); }\n",
     "close malformed central handshake",
 )
 ble_path.write_text(ble_source, encoding="utf-8")
