@@ -1113,3 +1113,428 @@ ble_replace_notify(
 )
 ble_path.write_text(ble_source, encoding="utf-8")
 
+
+
+# Bound room text frames and make incoming messages visible in the Session UI.
+codec_path = root / "app/src/main/java/org/lweb/launcher/LwebRoomFrameCodec.java"
+codec_path.write_text("""package org.lweb.launcher;
+
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+
+/** Strict UTF-8 newline framing with a hard memory bound for untrusted room peers. */
+final class LwebRoomFrameCodec {
+    static final int MAX_FRAME_BYTES = 4096;
+    private LwebRoomFrameCodec() {}
+
+    static byte[] encode(String message) {
+        if (message == null || message.isEmpty()) throw new IllegalArgumentException("message must not be empty");
+        validateCharacters(message);
+        try {
+            ByteBuffer encoded = StandardCharsets.UTF_8.newEncoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .encode(CharBuffer.wrap(message));
+            if (encoded.remaining() > MAX_FRAME_BYTES) throw new IllegalArgumentException("message exceeds 4096 UTF-8 bytes");
+            byte[] frame = new byte[encoded.remaining() + 1];
+            encoded.get(frame, 0, frame.length - 1);
+            frame[frame.length - 1] = (byte) '\\n';
+            return frame;
+        } catch (CharacterCodingException error) {
+            throw new IllegalArgumentException("message is not valid Unicode", error);
+        }
+    }
+
+    static byte[] readFrame(InputStream input) throws IOException {
+        if (input == null) throw new IllegalArgumentException("input is required");
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        int value;
+        while ((value = input.read()) != -1) {
+            if (value == '\\n') return frame.toByteArray();
+            if (frame.size() >= MAX_FRAME_BYTES) throw new IOException("room frame exceeds 4096 bytes");
+            frame.write(value);
+        }
+        if (frame.size() == 0) return null;
+        throw new EOFException("truncated room frame");
+    }
+
+    static String decode(byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_FRAME_BYTES)
+            throw new IOException("invalid room frame length");
+        try {
+            String message = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+            try { validateCharacters(message); }
+            catch (IllegalArgumentException error) { throw new IOException("room frame contains control characters", error); }
+            return message;
+        } catch (CharacterCodingException error) {
+            throw new IOException("room frame is not valid UTF-8", error);
+        }
+    }
+
+    private static void validateCharacters(String message) {
+        for (int i = 0; i < message.length(); i++) {
+            if (Character.isISOControl(message.charAt(i)))
+                throw new IllegalArgumentException("message cannot contain control characters");
+        }
+    }
+}
+""", encoding="utf-8")
+
+socket_path = root / "app/src/main/java/org/lweb/launcher/LwebRoomSocket.java"
+socket_path.write_text("""package org.lweb.launcher;
+
+import android.net.Network;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Inet6Address;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Single-peer, bounded text transport. Frames are plaintext and are not authenticated. */
+public final class LwebRoomSocket {
+    public static final int PORT = 38471;
+    public interface Listener {
+        void onStatus(String message);
+        void onMessage(String message);
+    }
+
+    private final ExecutorService io = Executors.newFixedThreadPool(3);
+    private final Listener listener;
+    private volatile boolean running;
+    private volatile boolean serverMode;
+    private volatile ServerSocket server;
+    private volatile Socket socket;
+    private volatile OutputStream output;
+
+    public LwebRoomSocket(Listener listener) { this.listener = listener; }
+
+    public synchronized void startServer() { startServer(PORT); }
+
+    public synchronized void startServer(int port) {
+        if (running) { status("ROOM SOCKET: already started"); return; }
+        if (port < 1 || port > 65535) { status("ROOM SOCKET: invalid port"); return; }
+        running = true;
+        serverMode = true;
+        io.execute(() -> {
+            try (ServerSocket listening = new ServerSocket()) {
+                listening.setReuseAddress(true);
+                listening.bind(new InetSocketAddress(port));
+                server = listening;
+                status("ROOM SOCKET LISTENING on port " + port);
+                while (running) {
+                    Socket incoming = listening.accept();
+                    incoming.setTcpNoDelay(true);
+                    accept(incoming);
+                }
+            } catch (IOException error) {
+                if (running) status("ROOM SOCKET SERVER ERROR: " + error.getMessage());
+            } finally {
+                running = false;
+                server = null;
+            }
+        });
+    }
+
+    public synchronized void connect(String host) {
+        if (host == null || host.trim().isEmpty()) { status("ROOM SOCKET: peer address is empty"); return; }
+        if (running) { status("ROOM SOCKET: a connection attempt or server is already active"); return; }
+        running = true;
+        serverMode = false;
+        io.execute(() -> {
+            Socket outgoing = new Socket();
+            try {
+                outgoing.connect(new InetSocketAddress(host, PORT), 8000);
+                outgoing.setTcpNoDelay(true);
+                accept(outgoing);
+            } catch (IOException error) {
+                closeQuietly(outgoing);
+                running = false;
+                status("ROOM SOCKET CONNECT FAILED: " + error.getMessage());
+            }
+        });
+    }
+
+    public synchronized void connect(Network network, Inet6Address address, int port) {
+        if (network == null || address == null || port < 1 || port > 65535) {
+            status("ROOM SOCKET: invalid Wi-Fi Aware peer endpoint"); return;
+        }
+        if (running) { status("ROOM SOCKET: a connection attempt or server is already active"); return; }
+        running = true;
+        serverMode = false;
+        io.execute(() -> {
+            Socket outgoing = new Socket();
+            try {
+                Socket networkSocket = network.getSocketFactory().createSocket();
+                outgoing = networkSocket;
+                outgoing.connect(new InetSocketAddress(address, port), 8000);
+                outgoing.setTcpNoDelay(true);
+                accept(outgoing);
+            } catch (IOException error) {
+                closeQuietly(outgoing);
+                running = false;
+                status("ROOM SOCKET AWARE CONNECT FAILED: " + error.getMessage());
+            }
+        });
+    }
+
+    private synchronized void accept(Socket incoming) throws IOException {
+        if (!running) { incoming.close(); return; }
+        if (socket != null && !socket.isClosed()) {
+            status("ROOM SOCKET: rejecting an additional peer; this transport supports one peer at a time");
+            incoming.close();
+            return;
+        }
+        socket = incoming;
+        output = incoming.getOutputStream();
+        status("ROOM SOCKET CONNECTED: " + incoming.getRemoteSocketAddress());
+        io.execute(() -> readLoop(incoming));
+    }
+
+    private void readLoop(Socket current) {
+        try (InputStream input = current.getInputStream()) {
+            while (running && current == socket) {
+                byte[] frame = LwebRoomFrameCodec.readFrame(input);
+                if (frame == null) break;
+                String message = LwebRoomFrameCodec.decode(frame);
+                if (listener != null) listener.onMessage(message);
+            }
+        } catch (IOException error) {
+            if (running && current == socket) status("ROOM SOCKET DISCONNECTED: " + error.getMessage());
+        } finally {
+            synchronized (this) {
+                if (socket == current) {
+                    socket = null;
+                    output = null;
+                    closeQuietly(current);
+                    if (!serverMode) running = false;
+                }
+            }
+        }
+    }
+
+    public synchronized boolean send(String message) {
+        if (!isConnected() || output == null) { status("ROOM SOCKET: not connected"); return false; }
+        final byte[] frame;
+        try { frame = LwebRoomFrameCodec.encode(message); }
+        catch (IllegalArgumentException error) { status("ROOM SOCKET SEND REJECTED: " + error.getMessage()); return false; }
+        try {
+            output.write(frame);
+            output.flush();
+            status("SENT: " + message);
+            return true;
+        } catch (IOException error) {
+            status("ROOM SOCKET SEND FAILED: " + error.getMessage());
+            closeQuietly(socket);
+            socket = null;
+            output = null;
+            if (!serverMode) running = false;
+            return false;
+        }
+    }
+
+    private void status(String message) { if (listener != null) listener.onStatus(message); }
+    public boolean isConnected() {
+        Socket current = socket;
+        return current != null && current.isConnected() && !current.isClosed() && !current.isOutputShutdown();
+    }
+
+    public synchronized void close() {
+        running = false;
+        closeQuietly(server);
+        closeQuietly(socket);
+        server = null;
+        socket = null;
+        output = null;
+        io.shutdownNow();
+    }
+
+    private static void closeQuietly(Socket value) {
+        if (value != null) try { value.close(); } catch (IOException ignored) {}
+    }
+    private static void closeQuietly(ServerSocket value) {
+        if (value != null) try { value.close(); } catch (IOException ignored) {}
+    }
+}
+""", encoding="utf-8")
+
+codec_test = root / "app/src/test/java/org/lweb/launcher/LwebRoomFrameCodecTest.java"
+codec_test.write_text("""package org.lweb.launcher;
+
+import static org.junit.Assert.*;
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import org.junit.Test;
+
+public class LwebRoomFrameCodecTest {
+    @Test public void roundTripsUnicodeAndNewlineFraming() throws Exception {
+        byte[] frame = LwebRoomFrameCodec.encode("hello π 🌐");
+        assertEquals('\\n', frame[frame.length - 1]);
+        byte[] payload = LwebRoomFrameCodec.readFrame(new ByteArrayInputStream(frame));
+        assertEquals("hello π 🌐", LwebRoomFrameCodec.decode(payload));
+    }
+
+    @Test public void acceptsExactMaximumFrame() throws Exception {
+        String message = repeat('x', LwebRoomFrameCodec.MAX_FRAME_BYTES);
+        assertEquals(LwebRoomFrameCodec.MAX_FRAME_BYTES + 1, LwebRoomFrameCodec.encode(message).length);
+    }
+
+    @Test public void rejectsOversizedOutgoingFrame() {
+        assertThrows(IllegalArgumentException.class,
+                () -> LwebRoomFrameCodec.encode(repeat('x', LwebRoomFrameCodec.MAX_FRAME_BYTES + 1)));
+    }
+
+    @Test public void rejectsNewlineCarriageReturnAndOtherControlCharacters() {
+        assertThrows(IllegalArgumentException.class, () -> LwebRoomFrameCodec.encode("one\\ntwo"));
+        assertThrows(IllegalArgumentException.class, () -> LwebRoomFrameCodec.encode("one\\rtwo"));
+        assertThrows(IllegalArgumentException.class, () -> LwebRoomFrameCodec.encode("one\\u0000two"));
+    }
+
+    @Test public void rejectsOversizedIncomingFrame() {
+        byte[] payload = new byte[LwebRoomFrameCodec.MAX_FRAME_BYTES + 1];
+        try {
+            LwebRoomFrameCodec.readFrame(new ByteArrayInputStream(payload));
+            fail("expected frame limit rejection");
+        } catch (IOException expected) { assertTrue(expected.getMessage().contains("4096")); }
+    }
+
+    @Test public void rejectsTruncatedFrame() {
+        try {
+            LwebRoomFrameCodec.readFrame(new ByteArrayInputStream("partial".getBytes(StandardCharsets.UTF_8)));
+            fail("expected EOF rejection");
+        } catch (EOFException expected) { assertTrue(expected.getMessage().contains("truncated")); }
+        catch (IOException unexpected) { fail(unexpected.getMessage()); }
+    }
+
+    @Test public void rejectsMalformedUtf8AndEmptyFrames() {
+        assertThrows(IOException.class, () -> LwebRoomFrameCodec.decode(new byte[] {(byte) 0xc3, 0x28}));
+        assertThrows(IOException.class, () -> LwebRoomFrameCodec.decode(new byte[0]));
+    }
+
+    private static String repeat(char value, int count) {
+        StringBuilder result = new StringBuilder(count);
+        for (int i = 0; i < count; i++) result.append(value);
+        return result.toString();
+    }
+}
+""", encoding="utf-8")
+
+# Add message callbacks and connection state queries to both Wi-Fi transports.
+aware_path = root / "app/src/main/java/org/lweb/launcher/LwebWifiAwareController.java"
+aware = aware_path.read_text(encoding="utf-8")
+def aware_replace(old: str, new: str, label: str) -> None:
+    global aware
+    count = aware.count(old)
+    if count != 1: raise SystemExit(f"Wi-Fi Aware {label}: expected one match, found {count}")
+    aware = aware.replace(old, new, 1)
+aware_replace("    public interface Listener { void onStatus(String message); }\n",
+              "    public interface Listener { void onStatus(String message); default void onMessage(String message) {} }\n", "listener")
+aware_replace('            @Override public void onMessage(String message) { status("AWARE ROOM MESSAGE: " + message); }\n',
+              '            @Override public void onMessage(String message) { if (listener != null) listener.onMessage(message); }\n', "message callback")
+aware_replace("""    public void sendRoomMessage(String message) {
+        if (roomSocket == null) { status("Wi-Fi Aware room socket is not started"); return; }
+        roomSocket.send(message);
+    }
+""",
+"""    public boolean sendRoomMessage(String message) {
+        if (roomSocket == null) { status("Wi-Fi Aware room socket is not started"); return false; }
+        return roomSocket.send(message);
+    }
+    public boolean isRoomSocketConnected() { return roomSocket != null && roomSocket.isConnected(); }
+""", "send result")
+aware_replace("        if (roomSocket != null) roomSocket.close();\n",
+              "        if (roomSocket != null) { roomSocket.close(); roomSocket = null; }\n", "socket cleanup")
+aware_path.write_text(aware, encoding="utf-8")
+
+direct_path = root / "app/src/main/java/org/lweb/launcher/LwebWifiDirectController.java"
+direct = direct_path.read_text(encoding="utf-8")
+def direct_replace(old: str, new: str, label: str) -> None:
+    global direct
+    count = direct.count(old)
+    if count != 1: raise SystemExit(f"Wi-Fi Direct {label}: expected one match, found {count}")
+    direct = direct.replace(old, new, 1)
+direct_replace("    public interface Listener { void onStatus(String message); }\n",
+               "    public interface Listener { void onStatus(String message); default void onMessage(String message) {} }\n", "listener")
+direct_replace('                @Override public void onMessage(String message) { status("ROOM MESSAGE: " + message); }\n',
+               '                @Override public void onMessage(String message) { if (listener != null) listener.onMessage(message); }\n', "message callback")
+direct_replace("""    public void sendRoomMessage(String message) {
+        if (roomSocket == null) { status("Wi-Fi Direct room socket is not started"); return; }
+        roomSocket.send(message);
+    }
+""",
+"""    public boolean sendRoomMessage(String message) {
+        if (roomSocket == null) { status("Wi-Fi Direct room socket is not started"); return false; }
+        return roomSocket.send(message);
+    }
+    public boolean isRoomSocketConnected() { return roomSocket != null && roomSocket.isConnected(); }
+""", "send result")
+direct_path.write_text(direct, encoding="utf-8")
+
+# Update Session chat to show actual received messages and only clear after a successful send.
+main = main_path.read_text(encoding="utf-8")
+def main_replace_chat(old: str, new: str, label: str) -> None:
+    global main
+    count = main.count(old)
+    if count != 1: raise SystemExit(f"Session chat {label}: expected one match, found {count}")
+    main = main.replace(old, new, 1)
+main_replace_chat("    private LinearLayout authenticatedPeerList;\n",
+                  "    private LinearLayout authenticatedPeerList;\n    private TextView chatView;\n", "chat view state")
+main_replace_chat(
+    '        TextView chat = label("ROOM CHAT\\n\\nNo messages yet. Messages from the active room transport appear here.", 15, MUTED); chat.setGravity(Gravity.TOP); chat.setPadding(16, 18, 16, 18); chat.setBackground(card(PANEL)); page.addView(chat, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 330));',
+    '        chatView = label("ROOM CHAT\\n\\nNo messages yet. Room socket messages are currently plaintext and unauthenticated.", 15, MUTED); chatView.setGravity(Gravity.TOP); chatView.setPadding(16, 18, 16, 18); chatView.setBackground(card(PANEL)); page.addView(chatView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 330));',
+    "chat panel",
+)
+main_replace_chat(
+    '        Button send = button("SEND", ACCENT); send.setOnClickListener(v -> { String text = message.getText().toString().trim(); if (text.isEmpty()) return; if (wifiAware != null) wifiAware.sendRoomMessage(text); else if (wifi != null) wifi.sendRoomMessage(text); else { append("Start Wi-Fi Aware publish/subscribe or Wi-Fi Direct room socket from Manager first."); return; } append("ME: " + text); message.setText(""); }); composer.addView(send, new LinearLayout.LayoutParams(120, 64)); page.addView(composer);',
+    '        Button send = button("SEND", ACCENT); send.setOnClickListener(v -> { String text = message.getText().toString().trim(); if (text.isEmpty()) return; boolean sent = false; if (wifiAware != null && wifiAware.isRoomSocketConnected()) sent = wifiAware.sendRoomMessage(text); else if (wifi != null && wifi.isRoomSocketConnected()) sent = wifi.sendRoomMessage(text); if (!sent) { append("Message not sent: no connected room socket or the frame was rejected."); return; } appendChatMessage("ME: " + text); message.setText(""); }); composer.addView(send, new LinearLayout.LayoutParams(120, 64)); page.addView(composer);',
+    "send only on connected transport",
+)
+main_replace_chat(
+    '        TextView lock = label("ROOM CHAT  ·  choose Aware or Direct in Manager, then send here", 12, MUTED);',
+    '        TextView lock = label("EXPERIMENTAL TRANSPORT  ·  plaintext, no end-to-end authentication or encryption", 12, MUTED);',
+    "transport warning",
+)
+main_replace_chat(
+    "    private void refreshRoomStatus() { if (roomStatus != null) roomStatus.setText(roomSummary()); }\n",
+    "    private void refreshRoomStatus() { if (roomStatus != null) roomStatus.setText(roomSummary()); }\n"
+    "    private void appendChatMessage(String message) {\n"
+    "        runOnUiThread(() -> {\n"
+    "            if (chatView == null) return;\n"
+    "            String current = chatView.getText().toString();\n"
+    "            if (current.length() > 12000) current = current.substring(current.length() - 9000);\n"
+    "            chatView.setText(current + \\"\\n\\n\\" + message);\n"
+    "        });\n"
+    "    }\n",
+    "chat message rendering",
+)
+main_replace_chat('wifi.setListener(this::append);',
+    'wifi.setListener(new LwebWifiDirectController.Listener() { @Override public void onStatus(String m) { runOnUiThread(() -> append(m)); } @Override public void onMessage(String m) { appendChatMessage("PEER: " + m); } });',
+    "Wi-Fi Direct listener")
+main_replace_chat('wifiAware.setListener(this::append);',
+    'wifiAware.setListener(new LwebWifiAwareController.Listener() { @Override public void onStatus(String m) { runOnUiThread(() -> append(m)); } @Override public void onMessage(String m) { appendChatMessage("PEER: " + m); } });',
+    "Wi-Fi Aware listener")
+main_path.write_text(main, encoding="utf-8")
+
+# Correct the safety description: only the BLE encounter is signed; room text is not.
+main = main_path.read_text(encoding="utf-8")
+old_safety = "Mandatory v0 DATA is signed, not encrypted. Do not send passwords, private keys, health, financial, or other sensitive information."
+new_safety = "BLE peer encounters use Ed25519 signatures. Current Wi-Fi room messages are plaintext and do not authenticate message senders or provide end-to-end encryption. Do not send passwords, private keys, health, financial, or other sensitive information."
+if main.count(old_safety) != 1: raise SystemExit("DATA SAFETY description not found exactly once")
+main_path.write_text(main.replace(old_safety, new_safety, 1), encoding="utf-8")
+
+print("Added bounded UTF-8 room frames, surfaced received messages in Session, and corrected transport safety claims.")
