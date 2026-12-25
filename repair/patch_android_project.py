@@ -460,7 +460,7 @@ hs_replace(
     "    }\n",
     "injectable handshake constructor",
 )
-hs_replace("long now = System.currentTimeMillis();", "long now = clock.getAsLong();", "clock source in HELLO")
+hs_replace(".putLong(System.currentTimeMillis()).putInt(30)", ".putLong(clock.getAsLong()).putInt(30)", "clock source in HELLO")
 hs_replace(
     "    public byte[] challenge(byte[] proverNodeId, String resourcePath) {\n"
     "        byte[] path = resourcePath.getBytes(StandardCharsets.UTF_8);\n",
