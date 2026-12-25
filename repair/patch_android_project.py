@@ -501,6 +501,16 @@ hs_replace(
     "        challengeTranscript = transcript(CHALLENGE, body.array()); challengePath = path.clone();\n",
     "challenge transcript and expiry",
 )
+hs_replace("        return signed(CHALLENGE, challengeTranscript);", "        return signed(CHALLENGE, body.array());", "avoid double transcript")
+hs_replace(
+    "        byte[] path = resourcePath.getBytes(StandardCharsets.UTF_8);\n        if (path.length < 1 || path.length > 64) throw new IllegalArgumentException(\"resource path length\");\n",
+    "        if (resourcePath == null) throw new IllegalArgumentException(\"resource path required\");\n"
+    "        byte[] path = resourcePath.getBytes(StandardCharsets.UTF_8);\n"
+    "        if (path.length < 1 || path.length > 64 || !resourcePath.startsWith(\"/\")) throw new IllegalArgumentException(\"resource path length or prefix\");\n"
+    "        for (String part : resourcePath.split(\"/\", -1)) if (\"..\".equals(part)) throw new IllegalArgumentException(\"resource path traversal\");\n"
+    "        for (byte value : path) if ((value & 255) < 0x21 || (value & 255) > 0x7e) throw new IllegalArgumentException(\"resource path must be visible ASCII\");\n",
+    "validate challenge path",
+)
 start = handshake.index("    public byte[] response(byte[] challengeMessage) {")
 end = handshake.index("    public boolean verifyResponse(", start)
 handshake = handshake[:start] + """    public byte[] response(byte[] challengeMessage) {
