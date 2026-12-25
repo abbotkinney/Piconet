@@ -1893,3 +1893,57 @@ tests = """    @Test public void rejectsOverflowingAndStaleSignedTimestamps() {
 test_source = test_source.replace(needle_test, tests + needle_test, 1)
 handshake_test.write_text(test_source, encoding="utf-8")
 
+
+
+# Retain and unregister the Wi-Fi Aware NetworkCallback instead of leaking a request.
+aware = aware_path.read_text(encoding="utf-8")
+def aware_replace_lifecycle(old: str, new: str, label: str) -> None:
+    global aware
+    count = aware.count(old)
+    if count != 1: raise SystemExit(f"Wi-Fi Aware lifecycle {label}: expected one match, found {count}")
+    aware = aware.replace(old, new, 1)
+
+aware_replace_lifecycle(
+    "    private Network network;\n",
+    "    private Network network;\n    private ConnectivityManager.NetworkCallback networkCallback;\n",
+    "network callback state",
+)
+aware_replace_lifecycle(
+    "        NetworkRequest request = new NetworkRequest.Builder()\n"
+    "                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI_AWARE)\n"
+    "                .setNetworkSpecifier(specifier).build();\n"
+    "        connectivity.requestNetwork(request, new ConnectivityManager.NetworkCallback() {\n",
+    "        if (connectivity == null) { status(\"Wi-Fi Aware connectivity service unavailable\"); return; }\n"
+    "        if (networkCallback != null) { status(\"Wi-Fi Aware network request is already active\"); return; }\n"
+    "        NetworkRequest request = new NetworkRequest.Builder()\n"
+    "                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI_AWARE)\n"
+    "                .setNetworkSpecifier(specifier).build();\n"
+    "        networkCallback = new ConnectivityManager.NetworkCallback() {\n",
+    "retain callback",
+)
+aware_replace_lifecycle(
+    '            @Override public void onUnavailable() { status("Wi-Fi Aware data path unavailable"); }\n'
+    '        }, handler);\n',
+    '            @Override public void onUnavailable() { network = null; networkCallback = null; status("Wi-Fi Aware data path unavailable"); }\n'
+    '        };\n'
+    '        try { connectivity.requestNetwork(request, networkCallback, handler); }\n'
+    '        catch (RuntimeException error) { networkCallback = null; status("Wi-Fi Aware network request failed: " + error.getMessage()); }\n',
+    "request callback registration",
+)
+aware_replace_lifecycle(
+    '        if (network != null && connectivity != null) { /* callback is released with process/session teardown */ }\n',
+    '        if (networkCallback != null && connectivity != null) {\n'
+    '            try { connectivity.unregisterNetworkCallback(networkCallback); }\n'
+    '            catch (IllegalArgumentException error) { status("Wi-Fi Aware callback already unregistered"); }\n'
+    '            networkCallback = null;\n'
+    '        }\n',
+    "unregister network callback",
+)
+aware_path.write_text(aware, encoding="utf-8")
+
+# Keep product-facing protocol status text independent from internal variable names.
+ble_source = ble_path.read_text(encoding="utf-8")
+ble_source = ble_source.replace("Lweb peripheralHandshake", "Lweb handshake")
+ble_source = ble_source.replace("Lweb centralHandshake", "Lweb handshake")
+ble_path.write_text(ble_source, encoding="utf-8")
+
