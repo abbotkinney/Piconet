@@ -1555,3 +1555,84 @@ new_destroy = "@Override protected void onDestroy() { if (ble != null) ble.close
 if main.count(old_destroy) != 1: raise SystemExit("MainActivity onDestroy block not found exactly once")
 main_path.write_text(main.replace(old_destroy, new_destroy, 1), encoding="utf-8")
 
+
+
+# Keep a peer visible until every authenticated GATT session for its address ends.
+ble_source = ble_path.read_text(encoding="utf-8")
+def ble_replace_sessions(old: str, new: str, label: str) -> None:
+    global ble_source
+    count = ble_source.count(old)
+    if count != 1: raise SystemExit(f"BLE session tracking {label}: expected one match, found {count}")
+    ble_source = ble_source.replace(old, new, 1)
+
+ble_replace_sessions(
+    "import java.util.HashSet;\nimport java.util.Set;\n",
+    "import java.util.HashSet;\nimport java.util.HashMap;\nimport java.util.IdentityHashMap;\nimport java.util.Map;\nimport java.util.Set;\n",
+    "session map imports",
+)
+ble_replace_sessions(
+    "    private final Set<String> authenticatedAddresses = Collections.newSetFromMap(new ConcurrentHashMap<>());\n",
+    "    private final Map<String, Set<LwebHandshake>> authenticatedSessionsByAddress = new HashMap<>();\n",
+    "authenticated session map",
+)
+ble_replace_sessions(
+    "    @SuppressLint(\"MissingPermission\") private void peerAuthenticated(BluetoothDevice device, LwebHandshake session) {\n"
+    "        if (session == null || listener == null) return;\n"
+    "        byte[] peerId = session.getPeerNodeId(), peerKey = session.getPeerPublicKey();\n"
+    "        if (peerId == null || peerKey == null) return;\n"
+    "        String address = device.getAddress();\n"
+    "        if (authenticatedAddresses.add(address)) listener.onPeerAuthenticated(nodeIdText(peerId), peerKey, address);\n"
+    "    }\n",
+    "    @SuppressLint(\"MissingPermission\") private synchronized void peerAuthenticated(BluetoothDevice device, LwebHandshake session) {\n"
+    "        if (session == null || listener == null) return;\n"
+    "        byte[] peerId = session.getPeerNodeId(), peerKey = session.getPeerPublicKey();\n"
+    "        if (peerId == null || peerKey == null) return;\n"
+    "        String address = device.getAddress();\n"
+    "        Set<LwebHandshake> sessions = authenticatedSessionsByAddress.get(address);\n"
+    "        if (sessions == null) { sessions = Collections.newSetFromMap(new IdentityHashMap<>()); authenticatedSessionsByAddress.put(address, sessions); }\n"
+    "        boolean firstSession = sessions.isEmpty();\n"
+    "        if (!sessions.add(session)) return;\n"
+    "        if (firstSession) listener.onPeerAuthenticated(nodeIdText(peerId), peerKey, address);\n"
+    "    }\n"
+    "    @SuppressLint(\"MissingPermission\") private synchronized void peerDisconnected(BluetoothDevice device, LwebHandshake session) {\n"
+    "        if (session == null) return;\n"
+    "        String address = device.getAddress();\n"
+    "        Set<LwebHandshake> sessions = authenticatedSessionsByAddress.get(address);\n"
+    "        if (sessions == null || !sessions.remove(session)) return;\n"
+    "        if (sessions.isEmpty()) { authenticatedSessionsByAddress.remove(address); if (listener != null) listener.onPeerDisconnected(address); }\n"
+    "    }\n",
+    "session reference counting",
+)
+ble_replace_sessions(
+    "                    if (serverPeer != null && serverPeer.getAddress().equals(device.getAddress())) { serverPeer = null; peripheralHandshake = null; }\n"
+    "                    if (authenticatedAddresses.remove(device.getAddress()) && listener != null) listener.onPeerDisconnected(device.getAddress());\n",
+    "                    LwebHandshake endedSession = null;\n"
+    "                    if (serverPeer != null && serverPeer.getAddress().equals(device.getAddress())) { endedSession = peripheralHandshake; serverPeer = null; peripheralHandshake = null; }\n"
+    "                    peerDisconnected(device, endedSession);\n",
+    "peripheral session decrement",
+)
+ble_replace_sessions(
+    "                    if (authenticatedAddresses.remove(g.getDevice().getAddress()) && listener != null) listener.onPeerDisconnected(g.getDevice().getAddress());\n"
+    "                    if (gatt == g) { gatt = null; centralHandshake = null; }\n",
+    "                    LwebHandshake endedSession = gatt == g ? centralHandshake : null;\n"
+    "                    if (gatt == g) { gatt = null; centralHandshake = null; }\n"
+    "                    peerDisconnected(g.getDevice(), endedSession);\n",
+    "central session decrement",
+)
+ble_replace_sessions(
+    "        if (listener != null) for (String address : new HashSet<>(authenticatedAddresses)) listener.onPeerDisconnected(address);\n"
+    "        authenticatedAddresses.clear(); subscribedPeers.clear(); serverPeer = null; peripheralHandshake = null; centralHandshake = null;\n",
+    "        if (listener != null) for (String address : new HashSet<>(authenticatedSessionsByAddress.keySet())) listener.onPeerDisconnected(address);\n"
+    "        authenticatedSessionsByAddress.clear(); subscribedPeers.clear(); serverPeer = null; peripheralHandshake = null; centralHandshake = null;\n",
+    "session cleanup",
+)
+# This controller intentionally supports one outgoing GATT connection at a time.
+ble_replace_sessions(
+    "    private void connect(BluetoothDevice device) {\n        centralHandshake = new LwebHandshake(context);\n",
+    "    private void connect(BluetoothDevice device) {\n"
+    "        if (gatt != null) { status(\"GATT central connection already active; disconnect before selecting another peer\"); return; }\n"
+    "        centralHandshake = new LwebHandshake(context);\n",
+    "single central connection guard",
+)
+ble_path.write_text(ble_source, encoding="utf-8")
+
