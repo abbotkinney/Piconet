@@ -108,7 +108,7 @@ jobs:
           cd "$PROJECT_DIR"
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew --no-daemon assembleDebug --stacktrace
+            ./gradlew --no-daemon testDebugUnitTest assembleDebug --stacktrace
           else
             echo "::error::The Android project ZIP has no Gradle wrapper."
             exit 1
