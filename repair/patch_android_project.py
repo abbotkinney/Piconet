@@ -1810,3 +1810,86 @@ ble_replace_failclosed(
 )
 ble_path.write_text(ble_source, encoding="utf-8")
 
+
+
+# Use overflow-safe freshness windows for peer-supplied signed timestamps.
+handshake = handshake_path.read_text(encoding="utf-8")
+def hs_replace_time(old: str, new: str, label: str) -> None:
+    global handshake
+    count = handshake.count(old)
+    if count != 1: raise SystemExit(f"handshake time validation {label}: expected one match, found {count}")
+    handshake = handshake.replace(old, new, 1)
+
+hs_replace_time(
+    "    private long challengeExpiryMillis;\n",
+    "    private long challengeExpiryMillis;\n    private long challengeIssuedAtMillis;\n",
+    "issued-at state",
+)
+hs_replace_time(
+    "        if (lifetime < 1 || lifetime > 120 || issuedAt > now + 30000L || now - issuedAt > lifetime * 1000L + 30000L) throw new IllegalArgumentException(\"HELLO timestamp invalid\");\n",
+    "        if (!isHelloTimeValid(issuedAt, lifetime, now)) throw new IllegalArgumentException(\"HELLO timestamp invalid\");\n",
+    "HELLO freshness",
+)
+hs_replace_time(
+    "        challengeExpiryMillis = Math.addExact(now, 30_000L);\n",
+    "        challengeIssuedAtMillis = now;\n        challengeExpiryMillis = Math.addExact(now, 30_000L);\n",
+    "challenge issue time",
+)
+hs_replace_time(
+    "        if (issuedAt > now + 30_000L || expiresAt <= now || expiresAt <= issuedAt || expiresAt - issuedAt > 60_000L)\n"
+    "            throw new IllegalArgumentException(\"challenge expired or timestamp invalid\");\n",
+    "        if (!isChallengeTimeValid(issuedAt, expiresAt, now))\n"
+    "            throw new IllegalArgumentException(\"challenge expired or timestamp invalid\");\n",
+    "challenge freshness",
+)
+hs_replace_time(
+    "            if (expiresAt != challengeExpiryMillis || now > expiresAt || responseTime > now + 30_000L || responseTime > expiresAt) return false;\n",
+    "            if (expiresAt != challengeExpiryMillis || now > expiresAt || responseTime < challengeIssuedAtMillis - 30_000L\n"
+    "                    || responseTime > now + 30_000L || responseTime > expiresAt) return false;\n",
+    "response freshness",
+)
+hs_replace_time(
+    "            verifierNonce = null; challengeTranscript = null; challengePath = null; challengeExpiryMillis = 0;\n",
+    "            verifierNonce = null; challengeTranscript = null; challengePath = null; challengeExpiryMillis = 0; challengeIssuedAtMillis = 0;\n",
+    "clear freshness state",
+)
+needle = "    public static byte[] nodeIdFromMessage(byte[] message) {\n"
+if handshake.count(needle) != 1: raise SystemExit("handshake timestamp helper insertion point missing")
+helpers = """    static boolean isHelloTimeValid(long issuedAt, int lifetimeSeconds, long now) {
+        if (lifetimeSeconds < 1 || lifetimeSeconds > 120) return false;
+        long allowedAge = lifetimeSeconds * 1000L + 30_000L;
+        long oldest = now < Long.MIN_VALUE + allowedAge ? Long.MIN_VALUE : now - allowedAge;
+        long newest = now > Long.MAX_VALUE - 30_000L ? Long.MAX_VALUE : now + 30_000L;
+        return issuedAt >= oldest && issuedAt <= newest;
+    }
+
+    static boolean isChallengeTimeValid(long issuedAt, long expiresAt, long now) {
+        long oldest = now < Long.MIN_VALUE + 90_000L ? Long.MIN_VALUE : now - 90_000L;
+        long newest = now > Long.MAX_VALUE - 30_000L ? Long.MAX_VALUE : now + 30_000L;
+        long latestExpiry = issuedAt > Long.MAX_VALUE - 60_000L ? Long.MAX_VALUE : issuedAt + 60_000L;
+        return issuedAt >= oldest && issuedAt <= newest && expiresAt > now
+                && expiresAt > issuedAt && expiresAt <= latestExpiry;
+    }
+
+"""
+handshake = handshake.replace(needle, helpers + needle, 1)
+handshake_path.write_text(handshake, encoding="utf-8")
+
+handshake_test = root / "app/src/test/java/org/lweb/launcher/LwebHandshakeTest.java"
+test_source = handshake_test.read_text(encoding="utf-8")
+needle_test = "    @Test public void malformedPathsAreRejected() {\n"
+if test_source.count(needle_test) != 1: raise SystemExit("handshake test insertion point missing")
+tests = """    @Test public void rejectsOverflowingAndStaleSignedTimestamps() {
+        long now = 1_700_000_000_000L;
+        assertFalse(LwebHandshake.isChallengeTimeValid(Long.MIN_VALUE, Long.MAX_VALUE, now));
+        assertFalse(LwebHandshake.isChallengeTimeValid(now - 120_000L, Long.MAX_VALUE, now));
+        assertFalse(LwebHandshake.isChallengeTimeValid(now - 120_000L, now + 30_000L, now));
+        assertTrue(LwebHandshake.isChallengeTimeValid(now, now + 30_000L, now));
+        assertFalse(LwebHandshake.isHelloTimeValid(Long.MIN_VALUE, 30, now));
+        assertTrue(LwebHandshake.isHelloTimeValid(now, 30, now));
+    }
+
+"""
+test_source = test_source.replace(needle_test, tests + needle_test, 1)
+handshake_test.write_text(test_source, encoding="utf-8")
+
