@@ -1539,3 +1539,19 @@ if main.count(old_safety) != 1: raise SystemExit("DATA SAFETY description not fo
 main_path.write_text(main.replace(old_safety, new_safety, 1), encoding="utf-8")
 
 print("Added bounded UTF-8 room frames, surfaced received messages in Session, and corrected transport safety claims.")
+
+
+# Ensure Wi-Fi Direct sockets are closed with the Activity lifecycle.
+direct = direct_path.read_text(encoding="utf-8")
+needle = "    private String formatRecord(String name, Map<String, String> record) {"
+if direct.count(needle) != 1: raise SystemExit("Wi-Fi Direct formatRecord insertion point missing")
+direct = direct.replace(needle,
+    "    public void close() { if (roomSocket != null) { roomSocket.close(); roomSocket = null; } }\n\n" + needle, 1)
+direct_path.write_text(direct, encoding="utf-8")
+
+main = main_path.read_text(encoding="utf-8")
+old_destroy = "@Override protected void onDestroy() { if (ble != null) ble.close(); if (wifiAware != null) wifiAware.close(); super.onDestroy(); }"
+new_destroy = "@Override protected void onDestroy() { if (ble != null) ble.close(); if (wifiAware != null) wifiAware.close(); if (wifi != null) wifi.close(); super.onDestroy(); }"
+if main.count(old_destroy) != 1: raise SystemExit("MainActivity onDestroy block not found exactly once")
+main_path.write_text(main.replace(old_destroy, new_destroy, 1), encoding="utf-8")
+
