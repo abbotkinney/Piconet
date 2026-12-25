@@ -1517,7 +1517,7 @@ main_replace_chat(
     "            if (chatView == null) return;\n"
     "            String current = chatView.getText().toString();\n"
     "            if (current.length() > 12000) current = current.substring(current.length() - 9000);\n"
-    "            chatView.setText(current + \\"\\n\\n\\" + message);\n"
+    "            chatView.setText(current + \"\\n\\n\" + message);\n"
     "        });\n"
     "    }\n",
     "chat message rendering",
