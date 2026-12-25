@@ -665,7 +665,8 @@ ble_replace(
     "verify central HELLO",
 )
 ble_replace(
-    '                boolean valid = handshake.verifyResponse(value, LwebHandshake.nodeIdFromMessage(value));\n',
+    '                boolean valid = handshake.verifyResponse(value, LwebHandshake.nodeIdFromMessage(value));\n'
+    '                status(valid ? "Lweb handshake: AUTHENTICATED · fresh Ed25519 challenge passed" : "Lweb handshake: RESPONSE signature rejected");\n',
     '                boolean valid = handshake.verifyResponse(value, handshake.getPeerNodeId());\n'
     '                if (valid) { expectedTargetMatched = true; status("Lweb handshake: AUTHENTICATED · fresh Ed25519 challenge passed"); }\n'
     '                else { status("Lweb handshake: RESPONSE signature rejected; closing untrusted connection"); g.disconnect(); }\n',
