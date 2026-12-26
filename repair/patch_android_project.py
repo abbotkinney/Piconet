@@ -2414,11 +2414,10 @@ secure_socket_replace(
     "",
     "obsolete socket output field",
 )
-secure_socket_replace(
-    "            output = null;\n",
-    "",
-    "obsolete socket output reset",
-)
+output_reset = "            output = null;\n"
+if room_socket.count(output_reset) != 2:
+    raise SystemExit("secure room socket obsolete output resets changed unexpectedly")
+room_socket = room_socket.replace(output_reset, "")
 secure_socket_replace(
     "    private final ServerSocketFactory serverSocketFactory;\n",
     "    private final ServerSocketFactory serverSocketFactory;\n"
