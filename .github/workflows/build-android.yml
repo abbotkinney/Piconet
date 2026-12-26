@@ -1,0 +1,182 @@
+name: Build Piconet Android APK
+
+on:
+  push:
+    branches:
+      - repair/build-android-diagnostic
+    paths:
+      - "21-lweb-aware-gatt-chat-ux-android-studio-project.zip"
+      - "repair/patch_android_project.py"
+      - "repair/patch_piconet_completion.py"
+      - "repair/patch_swarm_transport.py"
+      - "repair/patch_swarm_docs.py"
+      - "repair/patch_swarm_runtime_fix.py"
+      - ".github/workflows/build-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Piconet
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Unpack Android Studio project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/piconet-project"
+          unzip -q "21-lweb-aware-gatt-chat-ux-android-studio-project.zip" -d "$RUNNER_TEMP/piconet-project"
+          PROJECT_DIR="$(find "$RUNNER_TEMP/piconet-project" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit | xargs -r dirname)"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::No Gradle Android project was found in the uploaded ZIP."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Selected project directory: $PROJECT_DIR"
+      - name: Apply BLE target-identity regression fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 repair/patch_android_project.py "$PROJECT_DIR"
+          python3 repair/patch_piconet_completion.py "$PROJECT_DIR"
+          python3 repair/patch_swarm_transport.py "$PROJECT_DIR"
+          python3 repair/patch_swarm_runtime_fix.py "$PROJECT_DIR"
+          python3 repair/patch_swarm_docs.py "$PROJECT_DIR"
+          cd "$RUNNER_TEMP/piconet-project"
+          zip -qr "$RUNNER_TEMP/piconet-fixed-source.zip" .
+      - name: Compare old APK and new Android source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y apktool unzip
+          curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o "$RUNNER_TEMP/jadx.zip"
+          mkdir -p "$RUNNER_TEMP/jadx" "$RUNNER_TEMP/old-apk-apktool" "$RUNNER_TEMP/old-apk-jadx" "$RUNNER_TEMP/old-apk-multidex" "$RUNNER_TEMP/diagnostics"
+          unzip -q "$RUNNER_TEMP/jadx.zip" -d "$RUNNER_TEMP/jadx"
+          apktool d -f "09-lweb-launcher-debug (1).apk" -o "$RUNNER_TEMP/old-apk-apktool" > "$RUNNER_TEMP/diagnostics/apktool.log" 2>&1
+          "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx" "09-lweb-launcher-debug (1).apk" > "$RUNNER_TEMP/diagnostics/jadx-apk.log" 2>&1 || true
+          for dex in $(unzip -Z1 "09-lweb-launcher-debug (1).apk" | grep -E '^classes([0-9]+)?\.dex$'); do
+            unzip -p "09-lweb-launcher-debug (1).apk" "$dex" > "$RUNNER_TEMP/old-apk-multidex/$dex"
+            "$RUNNER_TEMP/jadx/bin/jadx" --show-bad-code -d "$RUNNER_TEMP/old-apk-jadx-$dex" "$RUNNER_TEMP/old-apk-multidex/$dex" > "$RUNNER_TEMP/diagnostics/jadx-$dex.log" 2>&1 || true
+          done
+          {
+            echo "=== OLD APK MANIFEST ==="
+            sed -n '1,260p' "$RUNNER_TEMP/old-apk-apktool/AndroidManifest.xml"
+            echo
+            echo "=== OLD APK CODE: BLE / CODED PHY / WIFI / LWEB ==="
+            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet|setPreferredPhy" "$RUNNER_TEMP"/old-apk-jadx* | head -700 || true
+            echo
+            echo "=== NEW SOURCE: BLE / CODED PHY / WIFI / LWEB ==="
+            grep -RniE "WifiAware|WifiP2p|BluetoothLe|PHY_LE_CODED|CODED|Aware|Gatt|Lweb|Piconet|setPreferredPhy" "$PROJECT_DIR" --exclude-dir=.gradle --exclude-dir=build | head -700 || true
+          } > "$RUNNER_TEMP/diagnostics/side-by-side.txt"
+          {
+            echo "=== OLD APK ZIP INVENTORY ==="
+            unzip -l "09-lweb-launcher-debug (1).apk"
+            echo "=== OLD APK DEX / APP CLASS INVENTORY ==="
+            find "$RUNNER_TEMP" -path "*/sources/*" -type f | grep -vE '/(org/bouncycastle|kotlin|androidx|com/google)/' | head -500 || true
+            echo "=== OLD APK CLASSES3 SOURCE ==="
+            find "$RUNNER_TEMP/old-apk-jadx-classes3.dex" -type f -name '*.java' -print -exec sed -n '1,280p' {} \; 2>/dev/null | head -20000 || true
+            echo "=== NEW BLE CONTROLLER FULL SOURCE ==="
+            sed -n '1,280p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebBleController.java"
+            echo "=== NEW WIFI AWARE CONTROLLER FULL SOURCE ==="
+            sed -n '1,280p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiAwareController.java"
+            echo "=== NEW WIFI DIRECT CONTROLLER FULL SOURCE ==="
+            sed -n '1,320p' "$PROJECT_DIR/app/src/main/java/org/lweb/launcher/LwebWifiDirectController.java"
+            echo "=== NEW MANIFEST ==="
+            cat "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+            echo "=== APP GRADLE CONFIG ==="
+            cat "$PROJECT_DIR/app/build.gradle"
+          } > "$RUNNER_TEMP/diagnostics/source-audit.txt"
+      - name: Preserve comparison artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: piconet-side-by-side-diagnostics
+          path: |
+            ${{ runner.temp }}/diagnostics/side-by-side.txt
+            ${{ runner.temp }}/diagnostics/source-audit.txt
+            ${{ runner.temp }}/old-apk-apktool/AndroidManifest.xml
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build debug APK with project Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon testDebugUnitTest assembleDebug --stacktrace
+          else
+            echo "::error::The Android project ZIP has no Gradle wrapper."
+            exit 1
+          fi
+      - name: Sign APK with original private keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Add ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD repository secrets before running this workflow."
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/lweb-original-signing-keystore.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          NEW_APK="$(find "$PROJECT_DIR" -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)"
+          test -s "$KEYSTORE" && test -n "$NEW_APK" && test -x "$APKSIGNER"
+          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-type PKCS12 --ks-key-alias androiddebugkey --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD "$NEW_APK"
+          "$APKSIGNER" verify --verbose "$NEW_APK"
+          rm -f "$KEYSTORE"
+      - name: Verify package IDs and APK signing certificates
+        shell: bash
+        run: |
+          set -euo pipefail
+          NEW_APK="$(find "$PROJECT_DIR" -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print -quit)"
+          AAPT="$(dirname "$APKSIGNER")/aapt"
+          test -n "$NEW_APK" && test -x "$APKSIGNER" && test -x "$AAPT"
+          echo "=== OLD APK PACKAGE ==="
+          "$AAPT" dump badging "09-lweb-launcher-debug (1).apk" | head -1
+          echo "=== NEW APK PACKAGE ==="
+          "$AAPT" dump badging "$NEW_APK" | head -1
+          echo "=== OLD APK SIGNER ==="
+          "$APKSIGNER" verify --print-certs "09-lweb-launcher-debug (1).apk"
+          echo "=== NEW APK SIGNER ==="
+          "$APKSIGNER" verify --print-certs "$NEW_APK"
+      - name: Publish fixed Android Studio source ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: piconet-fixed-android-studio-project
+          path: ${{ runner.temp }}/piconet-fixed-source.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: piconet-debug-apk
+          path: |
+            ${{ env.PROJECT_DIR }}/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+
+
+
+
+
+
