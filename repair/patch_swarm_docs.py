@@ -39,4 +39,5 @@ s = s.replace(
     "Multi-peer routing, relay authorization, and store-and-forward require implementation and separate multi-device tests.",
     "Validate three or more physical devices with an explicitly authorized bridge, unauthorized relay denial, duplicate/loop suppression, peer churn, and simultaneous Aware/Direct sessions. Durable store-and-forward is still not implemented."
 )
+s = s.replace("- Relay is opportunistic and lease-gated: a node forwards traffic received from a peer only while that peer has an active bridge lease. There is no durable store-and-forward when links are offline.", "- Relay is opportunistic and lease-gated: a node forwards traffic received from a peer only while that peer has an active bridge lease. There is no durable store-and-forward when links are offline.\\n- Relay peers can read plaintext messages while forwarding; per-link encryption does not provide end-to-end origin signatures. Only grant bridge leases to trusted peers.")
 readme.write_text(s, encoding="utf-8")
