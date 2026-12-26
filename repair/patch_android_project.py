@@ -2358,7 +2358,7 @@ public class LwebSecureRoomChannelTest {
     }
 
     @Test public void rejectsHandshakeSignedByAKeyDifferentFromAdvertisedIdentity() throws Exception {
-        Identity claimed = new Identity(), signer = new Identity();
+        Identity local = new Identity(), claimed = new Identity(), signer = new Identity();
         try (ServerSocket listener = new ServerSocket(0);
              Socket client = new Socket("127.0.0.1", listener.getLocalPort());
              Socket server = listener.accept()) {
@@ -2366,7 +2366,7 @@ public class LwebSecureRoomChannelTest {
             try {
                 Future<Boolean> result = pool.submit(() -> {
                     try {
-                        LwebSecureRoomChannel.establish(server.getInputStream(), server.getOutputStream(), claimed.publicKey, claimed.seed);
+                        LwebSecureRoomChannel.establish(server.getInputStream(), server.getOutputStream(), local.publicKey, local.seed);
                         return false;
                     } catch (java.io.IOException expected) { return true; }
                 });
