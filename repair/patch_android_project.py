@@ -2410,6 +2410,16 @@ secure_socket_replace(
     "plaintext stream imports",
 )
 secure_socket_replace(
+    "    private volatile OutputStream output;\n",
+    "",
+    "obsolete socket output field",
+)
+secure_socket_replace(
+    "            output = null;\n",
+    "",
+    "obsolete socket output reset",
+)
+secure_socket_replace(
     "    private final ServerSocketFactory serverSocketFactory;\n",
     "    private final ServerSocketFactory serverSocketFactory;\n"
     "    private final byte[] identityPublicKey;\n"
