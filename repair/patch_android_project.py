@@ -1998,3 +1998,140 @@ ble_replace_platform(
 )
 ble_path.write_text(ble_source, encoding="utf-8")
 
+
+# Make the listening socket visible to close() before bind/accept can block.
+# This closes a shutdown race where close() could run after bind() but before
+# the ServerSocket was published, leaving the worker blocked indefinitely.
+room_socket_path = root / "app/src/main/java/org/lweb/launcher/LwebRoomSocket.java"
+room_socket = room_socket_path.read_text(encoding="utf-8")
+def room_socket_replace(old: str, new: str, label: str) -> None:
+    global room_socket
+    count = room_socket.count(old)
+    if count != 1:
+        raise SystemExit(f"room socket {label}: expected exactly one match, found {count}")
+    room_socket = room_socket.replace(old, new, 1)
+
+room_socket_replace(
+    "    private final Listener listener;\n",
+    "    interface ServerSocketFactory { ServerSocket create() throws IOException; }\n\n"
+    "    private final Listener listener;\n"
+    "    private final ServerSocketFactory serverSocketFactory;\n",
+    "injectable server socket factory",
+)
+room_socket_replace(
+    "    public LwebRoomSocket(Listener listener) { this.listener = listener; }\n",
+    "    public LwebRoomSocket(Listener listener) { this(listener, ServerSocket::new); }\n\n"
+    "    LwebRoomSocket(Listener listener, ServerSocketFactory serverSocketFactory) {\n"
+    "        if (serverSocketFactory == null) throw new IllegalArgumentException(\"server socket factory is required\");\n"
+    "        this.listener = listener;\n"
+    "        this.serverSocketFactory = serverSocketFactory;\n"
+    "    }\n",
+    "constructor",
+)
+room_socket_replace(
+    "        io.execute(() -> {\n"
+    "            try (ServerSocket listening = new ServerSocket()) {\n"
+    "                listening.setReuseAddress(true);\n"
+    "                listening.bind(new InetSocketAddress(port));\n"
+    "                server = listening;\n"
+    "                status(\"ROOM SOCKET LISTENING on port \" + port);\n"
+    "                while (running) {\n"
+    "                    Socket incoming = listening.accept();\n"
+    "                    incoming.setTcpNoDelay(true);\n"
+    "                    accept(incoming);\n"
+    "                }\n"
+    "            } catch (IOException error) {\n"
+    "                if (running) status(\"ROOM SOCKET SERVER ERROR: \" + error.getMessage());\n"
+    "            } finally {\n"
+    "                running = false;\n"
+    "                server = null;\n"
+    "            }\n"
+    "        });\n",
+    "        io.execute(() -> {\n"
+    "            ServerSocket listening = null;\n"
+    "            try {\n"
+    "                listening = serverSocketFactory.create();\n"
+    "                if (listening == null) throw new IOException(\"server socket factory returned null\");\n"
+    "                server = listening;\n"
+    "                listening.setReuseAddress(true);\n"
+    "                listening.bind(new InetSocketAddress(port));\n"
+    "                if (!running) return;\n"
+    "                status(\"ROOM SOCKET LISTENING on port \" + port);\n"
+    "                while (running) {\n"
+    "                    Socket incoming = listening.accept();\n"
+    "                    incoming.setTcpNoDelay(true);\n"
+    "                    accept(incoming);\n"
+    "                }\n"
+    "            } catch (IOException error) {\n"
+    "                if (running) status(\"ROOM SOCKET SERVER ERROR: \" + error.getMessage());\n"
+    "            } finally {\n"
+    "                if (server == listening) server = null;\n"
+    "                closeQuietly(listening);\n"
+    "                running = false;\n"
+    "            }\n"
+    "        });\n",
+    "publish server before blocking bind",
+)
+room_socket_path.write_text(room_socket, encoding="utf-8")
+
+room_socket_test = root / "app/src/test/java/org/lweb/launcher/LwebRoomSocketTest.java"
+room_socket_test.parent.mkdir(parents=True, exist_ok=True)
+room_socket_test.write_text("""package org.lweb.launcher;
+
+import org.junit.Test;
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.SocketAddress;
+import java.net.SocketException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.Assert.*;
+
+public class LwebRoomSocketTest {
+    @Test public void closeDuringServerBindClosesPublishedServerSocket() throws Exception {
+        CountDownLatch bindEntered = new CountDownLatch(1);
+        CountDownLatch releaseBind = new CountDownLatch(1);
+        CountDownLatch bindExited = new CountDownLatch(1);
+        AtomicBoolean closeCalled = new AtomicBoolean(false);
+
+        ServerSocket blocked = new ServerSocket() {
+            @Override public void bind(SocketAddress endpoint) throws IOException {
+                bindEntered.countDown();
+                try {
+                    if (!releaseBind.await(2, TimeUnit.SECONDS)) throw new IOException("test bind timed out");
+                    if (isClosed()) throw new SocketException("socket closed during bind");
+                    super.bind(endpoint);
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("test bind interrupted", error);
+                } finally {
+                    bindExited.countDown();
+                }
+            }
+
+            @Override public void close() throws IOException {
+                closeCalled.set(true);
+                releaseBind.countDown();
+                super.close();
+            }
+        };
+
+        LwebRoomSocket socket = new LwebRoomSocket(null, () -> blocked);
+        socket.startServer(38472);
+        try {
+            assertTrue("server worker did not enter bind", bindEntered.await(2, TimeUnit.SECONDS));
+            socket.close();
+            assertTrue("close() did not close the in-progress listening socket", closeCalled.get());
+            assertTrue("bind worker did not exit after close", bindExited.await(2, TimeUnit.SECONDS));
+        } finally {
+            releaseBind.countDown();
+            socket.close();
+            blocked.close();
+        }
+    }
+}
+""", encoding="utf-8")
+
+print("Added deterministic room-socket shutdown-race fix and regression test.")
