@@ -2135,3 +2135,435 @@ public class LwebRoomSocketTest {
 """, encoding="utf-8")
 
 print("Added deterministic room-socket shutdown-race fix and regression test.")
+
+
+# Replace the plaintext room stream with a mutually authenticated encrypted channel.
+secure_channel_source = r'''package org.lweb.launcher;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import org.bouncycastle.crypto.InvalidCipherTextException;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+import org.bouncycastle.crypto.generators.HKDFBytesGenerator;
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305;
+import org.bouncycastle.crypto.params.AEADParameters;
+import org.bouncycastle.crypto.params.HKDFParameters;
+import org.bouncycastle.crypto.params.KeyParameter;
+import org.bouncycastle.math.ec.rfc7748.X25519;
+import org.bouncycastle.math.ec.rfc8032.Ed25519;
+
+/** Mutually authenticated, forward-secret, encrypted point-to-point room channel. */
+final class LwebSecureRoomChannel {
+    static final int MAX_PLAINTEXT_BYTES = 4096;
+    private static final int HELLO_BYTES = 190;
+    private static final int MAX_RECORD_BYTES = MAX_PLAINTEXT_BYTES + 24;
+    private static final byte[] MAGIC = new byte[] {'P','N',0,1};
+    private static final byte[] SIGN_DOMAIN = "PICONET-ROOM-HELLO-v1".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] KDF_INFO = "PICONET-ROOM-CHANNEL-v1".getBytes(StandardCharsets.US_ASCII);
+    private final DataInputStream input;
+    private final DataOutputStream output;
+    private final byte[] sendKey, receiveKey;
+    private long sendSequence, receiveSequence;
+
+    private LwebSecureRoomChannel(InputStream input, OutputStream output, byte[] sendKey, byte[] receiveKey) {
+        this.input = new DataInputStream(input);
+        this.output = new DataOutputStream(output);
+        this.sendKey = sendKey;
+        this.receiveKey = receiveKey;
+    }
+
+    static LwebSecureRoomChannel establish(InputStream input, OutputStream output,
+                                            byte[] identityPublicKey, byte[] identityPrivateSeed) throws IOException {
+        if (input == null || output == null || identityPublicKey == null || identityPublicKey.length != 32
+                || identityPrivateSeed == null || identityPrivateSeed.length != 32)
+            throw new IOException("invalid room-channel identity or streams");
+        byte[] privateSeed = identityPrivateSeed.clone();
+        byte[] nodeId = LwebProtocol.nodeIdForPublicKey(identityPublicKey);
+        byte[] ephemeralPrivate = new byte[32], ephemeralPublic = new byte[32], nonce = new byte[32];
+        SecureRandom random = new SecureRandom();
+        X25519.generatePrivateKey(random, ephemeralPrivate);
+        X25519.generatePublicKey(ephemeralPrivate, 0, ephemeralPublic, 0);
+        random.nextBytes(nonce);
+        long now = System.currentTimeMillis();
+        ByteBuffer body = ByteBuffer.allocate(126).order(ByteOrder.BIG_ENDIAN);
+        body.put(MAGIC).put((byte) 1).put((byte) 1).put(nodeId).put(identityPublicKey)
+                .put(ephemeralPublic).put(nonce).putLong(now);
+        byte[] unsigned = body.array();
+        byte[] signed = concat(SIGN_DOMAIN, unsigned);
+        byte[] signature = new byte[64];
+        Ed25519.sign(privateSeed, 0, signed, 0, signed.length, signature, 0);
+        byte[] localHello = concat(unsigned, signature);
+        Arrays.fill(privateSeed, (byte) 0);
+
+        DataInputStream in = new DataInputStream(input);
+        DataOutputStream out = new DataOutputStream(output);
+        out.writeInt(localHello.length);
+        out.write(localHello);
+        out.flush();
+        int peerLength = in.readInt();
+        if (peerLength != HELLO_BYTES) throw new IOException("invalid room handshake length");
+        byte[] peerHello = new byte[peerLength];
+        in.readFully(peerHello);
+        byte[] peerBody = Arrays.copyOf(peerHello, 126);
+        ByteBuffer peer = ByteBuffer.wrap(peerBody).order(ByteOrder.BIG_ENDIAN);
+        byte[] magic = new byte[4]; peer.get(magic);
+        int version = peer.get() & 255, type = peer.get() & 255;
+        byte[] peerNodeId = new byte[16], peerIdentityKey = new byte[32], peerEphemeral = new byte[32], peerNonce = new byte[32];
+        peer.get(peerNodeId).get(peerIdentityKey).get(peerEphemeral).get(peerNonce);
+        long peerTime = peer.getLong();
+        long currentTime = System.currentTimeMillis();
+        if (!Arrays.equals(magic, MAGIC) || version != 1 || type != 1) throw new IOException("unsupported room handshake version or type");
+        if (!MessageDigest.isEqual(peerNodeId, LwebProtocol.nodeIdForPublicKey(peerIdentityKey))) throw new IOException("room peer identity does not match public key");
+        if (MessageDigest.isEqual(nodeId, peerNodeId)) throw new IOException("self room connection rejected");
+        if (peerTime < currentTime - 120_000L || peerTime > currentTime + 120_000L) throw new IOException("room handshake timestamp outside allowed window");
+        byte[] peerSignature = Arrays.copyOfRange(peerHello, 126, 190);
+        byte[] peerTranscript = concat(SIGN_DOMAIN, peerBody);
+        if (!Ed25519.verify(peerSignature, 0, peerIdentityKey, 0, peerTranscript, 0, peerTranscript.length))
+            throw new IOException("room peer identity signature invalid");
+
+        byte[] shared = new byte[32];
+        if (!X25519.calculateAgreement(ephemeralPrivate, 0, peerEphemeral, 0, shared, 0))
+            throw new IOException("room ephemeral key agreement failed");
+        if (allZero(shared)) throw new IOException("room ephemeral key agreement produced an invalid secret");
+        byte[] lowHello = compare(nodeId, peerNodeId) < 0 ? localHello : peerHello;
+        byte[] highHello = lowHello == localHello ? peerHello : localHello;
+        byte[] salt = sha256(concat(lowHello, highHello));
+        byte[] info = concat(KDF_INFO, compare(nodeId, peerNodeId) < 0 ? concat(nodeId, peerNodeId) : concat(peerNodeId, nodeId));
+        byte[] material = new byte[64];
+        HKDFBytesGenerator hkdf = new HKDFBytesGenerator(new SHA256Digest());
+        hkdf.init(new HKDFParameters(shared, salt, info));
+        hkdf.generateBytes(material, 0, material.length);
+        Arrays.fill(ephemeralPrivate, (byte) 0);
+        Arrays.fill(shared, (byte) 0);
+        boolean localIsLow = compare(nodeId, peerNodeId) < 0;
+        byte[] send = Arrays.copyOfRange(material, localIsLow ? 0 : 32, localIsLow ? 32 : 64);
+        byte[] receive = Arrays.copyOfRange(material, localIsLow ? 32 : 0, localIsLow ? 64 : 32);
+        Arrays.fill(material, (byte) 0);
+        return new LwebSecureRoomChannel(input, output, send, receive);
+    }
+
+    synchronized void writeMessage(String message) throws IOException {
+        if (message == null || message.isEmpty()) throw new IOException("room message is empty");
+        final byte[] plaintext;
+        try {
+            ByteBuffer encoded = StandardCharsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).encode(java.nio.CharBuffer.wrap(message));
+            if (encoded.remaining() > MAX_PLAINTEXT_BYTES) throw new IOException("room message exceeds 4096 UTF-8 bytes");
+            plaintext = new byte[encoded.remaining()]; encoded.get(plaintext);
+        } catch (CharacterCodingException e) { throw new IOException("room message is not valid UTF-8", e); }
+        if (sendSequence == Long.MAX_VALUE) throw new IOException("room send sequence exhausted");
+        byte[] counter = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(sendSequence).array();
+        byte[] ciphertext = crypt(true, sendKey, nonce(sendSequence), counter, plaintext);
+        output.writeInt(counter.length + ciphertext.length);
+        output.write(counter); output.write(ciphertext); output.flush();
+        sendSequence++;
+    }
+
+    String readMessage() throws IOException {
+        int first = input.read();
+        if (first == -1) return null;
+        int length;
+        try { length = (first << 24) | (input.readUnsignedByte() << 16) | (input.readUnsignedByte() << 8) | input.readUnsignedByte(); }
+        catch (EOFException e) { throw new IOException("truncated encrypted room record length", e); }
+        if (length < 24 || length > MAX_RECORD_BYTES) throw new IOException("invalid encrypted room record length");
+        byte[] record = new byte[length]; input.readFully(record);
+        long sequence = ByteBuffer.wrap(record, 0, 8).order(ByteOrder.BIG_ENDIAN).getLong();
+        if (sequence != receiveSequence || receiveSequence == Long.MAX_VALUE) throw new IOException("encrypted room record replay or sequence gap");
+        byte[] counter = Arrays.copyOf(record, 8);
+        byte[] ciphertext = Arrays.copyOfRange(record, 8, record.length);
+        byte[] plaintext = crypt(false, receiveKey, nonce(sequence), counter, ciphertext);
+        receiveSequence++;
+        try {
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(plaintext)).toString();
+        } catch (CharacterCodingException e) { throw new IOException("decrypted room message is not valid UTF-8", e); }
+    }
+
+    private static byte[] crypt(boolean encrypt, byte[] key, byte[] nonce, byte[] aad, byte[] input) throws IOException {
+        ChaCha20Poly1305 cipher = new ChaCha20Poly1305();
+        cipher.init(encrypt, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
+        byte[] result = new byte[cipher.getOutputSize(input.length)];
+        int length = cipher.processBytes(input, 0, input.length, result, 0);
+        try { length += cipher.doFinal(result, length); }
+        catch (InvalidCipherTextException e) { throw new IOException("encrypted room record authentication failed", e); }
+        return Arrays.copyOf(result, length);
+    }
+
+    private static byte[] nonce(long sequence) { return ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN).putInt(0).putLong(sequence).array(); }
+    private static byte[] sha256(byte[] input) { try { return MessageDigest.getInstance("SHA-256").digest(input); } catch (Exception e) { throw new IllegalStateException(e); } }
+    private static boolean allZero(byte[] value) { int result = 0; for (byte b : value) result |= b; return result == 0; }
+    private static int compare(byte[] a, byte[] b) { for (int i=0;i<a.length;i++) { int x=a[i]&255,y=b[i]&255; if(x!=y)return x<y?-1:1; } return 0; }
+    private static byte[] concat(byte[]... values) { int n=0; for(byte[] v:values)n+=v.length; byte[] out=new byte[n]; int p=0; for(byte[] v:values){System.arraycopy(v,0,out,p,v.length);p+=v.length;} return out; }
+}
+'''
+secure_path = root / "app/src/main/java/org/lweb/launcher/LwebSecureRoomChannel.java"
+secure_path.write_text(secure_channel_source, encoding="utf-8")
+
+secure_test_source = r'''package org.lweb.launcher;
+
+import static org.junit.Assert.*;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.security.SecureRandom;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.bouncycastle.math.ec.rfc8032.Ed25519;
+import org.junit.Test;
+
+public class LwebSecureRoomChannelTest {
+    private static final class Identity {
+        final byte[] seed = new byte[32];
+        final byte[] publicKey = new byte[32];
+        Identity() { new SecureRandom().nextBytes(seed); Ed25519.generatePublicKey(seed, 0, publicKey, 0); }
+    }
+
+    @Test public void establishesMutualIdentityAndEncryptsBidirectionalMessages() throws Exception {
+        Identity a = new Identity(), b = new Identity();
+        try (ServerSocket listener = new ServerSocket(0);
+             Socket clientSocket = new Socket("127.0.0.1", listener.getLocalPort());
+             Socket serverSocket = listener.accept()) {
+            clientSocket.setSoTimeout(5000); serverSocket.setSoTimeout(5000);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<LwebSecureRoomChannel> server = pool.submit(() ->
+                        LwebSecureRoomChannel.establish(serverSocket.getInputStream(), serverSocket.getOutputStream(), b.publicKey, b.seed));
+                Future<LwebSecureRoomChannel> client = pool.submit(() ->
+                        LwebSecureRoomChannel.establish(clientSocket.getInputStream(), clientSocket.getOutputStream(), a.publicKey, a.seed));
+                LwebSecureRoomChannel serverChannel = server.get(7, TimeUnit.SECONDS);
+                LwebSecureRoomChannel clientChannel = client.get(7, TimeUnit.SECONDS);
+                clientChannel.writeMessage("hello from A");
+                assertEquals("hello from A", serverChannel.readMessage());
+                serverChannel.writeMessage("reply from B");
+                assertEquals("reply from B", clientChannel.readMessage());
+                clientChannel.writeMessage("unicode ✓ 🌐");
+                assertEquals("unicode ✓ 🌐", serverChannel.readMessage());
+                try { clientChannel.writeMessage(new String(new char[4097]).replace('\0', 'x')); fail("oversized message must be rejected"); }
+                catch (java.io.IOException expected) { assertTrue(expected.getMessage().contains("4096")); }
+            } finally { pool.shutdownNow(); }
+        }
+    }
+
+    @Test public void rejectsHandshakeSignedByAKeyDifferentFromAdvertisedIdentity() throws Exception {
+        Identity claimed = new Identity(), signer = new Identity();
+        try (ServerSocket listener = new ServerSocket(0);
+             Socket client = new Socket("127.0.0.1", listener.getLocalPort());
+             Socket server = listener.accept()) {
+            ExecutorService pool = Executors.newSingleThreadExecutor();
+            try {
+                Future<Boolean> result = pool.submit(() -> {
+                    try {
+                        LwebSecureRoomChannel.establish(server.getInputStream(), server.getOutputStream(), claimed.publicKey, claimed.seed);
+                        return false;
+                    } catch (java.io.IOException expected) { return true; }
+                });
+                byte[] body = java.nio.ByteBuffer.allocate(126)
+                        .put(new byte[]{'P','N',0,1}).put((byte)1).put((byte)1)
+                        .put(LwebProtocol.nodeIdForPublicKey(claimed.publicKey)).put(claimed.publicKey)
+                        .put(new byte[32]).put(new byte[32]).putLong(System.currentTimeMillis()).array();
+                byte[] domain = "PICONET-ROOM-HELLO-v1".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                byte[] transcript = new byte[domain.length + body.length];
+                System.arraycopy(domain, 0, transcript, 0, domain.length);
+                System.arraycopy(body, 0, transcript, domain.length, body.length);
+                byte[] signature = new byte[64]; Ed25519.sign(signer.seed, 0, transcript, 0, transcript.length, signature, 0);
+                client.getOutputStream().write(java.nio.ByteBuffer.allocate(4).putInt(190).array());
+                client.getOutputStream().write(body); client.getOutputStream().write(signature); client.getOutputStream().flush();
+                assertTrue(result.get(5, TimeUnit.SECONDS));
+            } finally { pool.shutdownNow(); }
+        }
+    }
+}
+'''
+secure_test_path = root / "app/src/test/java/org/lweb/launcher/LwebSecureRoomChannelTest.java"
+secure_test_path.parent.mkdir(parents=True, exist_ok=True)
+secure_test_path.write_text(secure_test_source, encoding="utf-8")
+
+room_socket_path = root / "app/src/main/java/org/lweb/launcher/LwebRoomSocket.java"
+room_socket = room_socket_path.read_text(encoding="utf-8")
+def secure_socket_replace(old: str, new: str, label: str) -> None:
+    global room_socket
+    count = room_socket.count(old)
+    if count != 1: raise SystemExit(f"secure room socket {label}: expected one match, found {count}")
+    room_socket = room_socket.replace(old, new, 1)
+
+secure_socket_replace(
+    "/** Single-peer, bounded text transport. Frames are plaintext and are not authenticated. */",
+    "/** Single-peer room transport; plaintext fallback is intentionally unsupported. */",
+    "socket documentation",
+)
+secure_socket_replace(
+    "import java.io.InputStream;\nimport java.io.OutputStream;\n",
+    "",
+    "plaintext stream imports",
+)
+secure_socket_replace(
+    "    private final ServerSocketFactory serverSocketFactory;\n",
+    "    private final ServerSocketFactory serverSocketFactory;\n"
+    "    private final byte[] identityPublicKey;\n"
+    "    private final byte[] identityPrivateSeed;\n"
+    "    private volatile LwebSecureRoomChannel secureChannel;\n",
+    "identity state",
+)
+secure_socket_replace(
+    "    public LwebRoomSocket(Listener listener) { this(listener, ServerSocket::new); }\n\n"
+    "    LwebRoomSocket(Listener listener, ServerSocketFactory serverSocketFactory) {\n"
+    "        if (serverSocketFactory == null) throw new IllegalArgumentException(\"server socket factory is required\");\n"
+    "        this.listener = listener;\n"
+    "        this.serverSocketFactory = serverSocketFactory;\n"
+    "    }\n",
+    "    public LwebRoomSocket(Listener listener, byte[] identityPublicKey, byte[] identityPrivateSeed) {\n"
+    "        this(listener, ServerSocket::new, identityPublicKey, identityPrivateSeed);\n"
+    "    }\n\n"
+    "    LwebRoomSocket(Listener listener, ServerSocketFactory serverSocketFactory) {\n"
+    "        this(listener, serverSocketFactory, null, null);\n"
+    "    }\n\n"
+    "    LwebRoomSocket(Listener listener, ServerSocketFactory serverSocketFactory,\n"
+    "                   byte[] identityPublicKey, byte[] identityPrivateSeed) {\n"
+    "        if (serverSocketFactory == null) throw new IllegalArgumentException(\"server socket factory is required\");\n"
+    "        if ((identityPublicKey == null) != (identityPrivateSeed == null)\n"
+    "                || (identityPublicKey != null && (identityPublicKey.length != 32 || identityPrivateSeed.length != 32)))\n"
+    "            throw new IllegalArgumentException(\"room identity must contain a 32-byte public key and private seed\");\n"
+    "        this.listener = listener;\n"
+    "        this.serverSocketFactory = serverSocketFactory;\n"
+    "        this.identityPublicKey = identityPublicKey == null ? null : identityPublicKey.clone();\n"
+    "        this.identityPrivateSeed = identityPrivateSeed == null ? null : identityPrivateSeed.clone();\n"
+    "    }\n",
+    "identity constructor",
+)
+secure_socket_replace(
+    "        socket = incoming;\n"
+    "        output = incoming.getOutputStream();\n"
+    "        status(\"ROOM SOCKET CONNECTED: \" + incoming.getRemoteSocketAddress());\n",
+    "        socket = incoming;\n"
+    "        secureChannel = null;\n"
+    "        incoming.setSoTimeout(10000);\n"
+    "        status(\"ROOM SOCKET TCP CONNECTED; authenticating peer identity\");\n",
+    "accept secure handshake",
+)
+secure_socket_replace(
+    "    private void readLoop(Socket current) {\n"
+    "        try (InputStream input = current.getInputStream()) {\n"
+    "            while (running && current == socket) {\n"
+    "                byte[] frame = LwebRoomFrameCodec.readFrame(input);\n"
+    "                if (frame == null) break;\n"
+    "                String message = LwebRoomFrameCodec.decode(frame);\n"
+    "                if (listener != null) listener.onMessage(message);\n"
+    "            }\n"
+    "        } catch (IOException error) {\n"
+    "            if (running && current == socket) status(\"ROOM SOCKET DISCONNECTED: \" + error.getMessage());\n"
+    "        } finally {\n"
+    "            synchronized (this) {\n"
+    "                if (socket == current) {\n"
+    "                    socket = null;\n"
+    "                    output = null;\n"
+    "                    closeQuietly(current);\n"
+    "                    if (!serverMode) running = false;\n"
+    "                }\n"
+    "            }\n"
+    "        }\n"
+    "    }\n",
+    "    private void readLoop(Socket current) {\n"
+    "        try {\n"
+    "            if (identityPublicKey == null || identityPrivateSeed == null)\n"
+    "                throw new IOException(\"room transport has no local Ed25519 identity; plaintext fallback is disabled\");\n"
+    "            LwebSecureRoomChannel established = LwebSecureRoomChannel.establish(\n"
+    "                    current.getInputStream(), current.getOutputStream(), identityPublicKey, identityPrivateSeed);\n"
+    "            current.setSoTimeout(0);\n"
+    "            synchronized (this) {\n"
+    "                if (!running || socket != current) { closeQuietly(current); return; }\n"
+    "                secureChannel = established;\n"
+    "            }\n"
+    "            status(\"ROOM SOCKET AUTHENTICATED: Ed25519 identity verified; ChaCha20-Poly1305 channel established\");\n"
+    "            while (running && current == socket) {\n"
+    "                String message = established.readMessage();\n"
+    "                if (message == null) break;\n"
+    "                if (listener != null) listener.onMessage(message);\n"
+    "            }\n"
+    "        } catch (IOException error) {\n"
+    "            if (running && current == socket) status(\"ROOM SOCKET DISCONNECTED: \" + error.getMessage());\n"
+    "        } finally {\n"
+    "            synchronized (this) {\n"
+    "                if (socket == current) {\n"
+    "                    socket = null;\n"
+    "                    secureChannel = null;\n"
+    "                    closeQuietly(current);\n"
+    "                    if (!serverMode) running = false;\n"
+    "                }\n"
+    "            }\n"
+    "        }\n"
+    "    }\n",
+    "authenticated read loop",
+)
+secure_socket_replace(
+    "        if (!isConnected() || output == null) { status(\"ROOM SOCKET: not connected\"); return false; }\n"
+    "        final byte[] frame;\n"
+    "        try { frame = LwebRoomFrameCodec.encode(message); }\n"
+    "        catch (IllegalArgumentException error) { status(\"ROOM SOCKET SEND REJECTED: \" + error.getMessage()); return false; }\n"
+    "        try {\n"
+    "            output.write(frame);\n"
+    "            output.flush();\n"
+    "            status(\"SENT: \" + message);\n"
+    "            return true;\n"
+    "        } catch (IOException error) {\n",
+    "        LwebSecureRoomChannel channel = secureChannel;\n"
+    "        if (!isConnected() || channel == null) { status(\"ROOM SOCKET: no authenticated encrypted peer session\"); return false; }\n"
+    "        try {\n"
+    "            channel.writeMessage(message);\n"
+    "            status(\"SENT encrypted room message (\" + message.length() + \" characters)\");\n"
+    "            return true;\n"
+    "        } catch (IOException error) {\n",
+    "encrypted send",
+)
+secure_socket_replace(
+    "        return current != null && current.isConnected() && !current.isClosed() && !current.isOutputShutdown();\n",
+    "        return current != null && current.isConnected() && !current.isClosed() && !current.isOutputShutdown() && secureChannel != null;\n",
+    "authenticated connected state",
+)
+secure_socket_replace(
+    "        output = null;\n        io.shutdownNow();\n",
+    "        secureChannel = null;\n        io.shutdownNow();\n",
+    "close secure channel",
+)
+room_socket_path.write_text(room_socket, encoding="utf-8")
+
+# Both Android transports use the persistent local Ed25519 identity. No plaintext fallback.
+for controller_name in ("LwebWifiAwareController.java", "LwebWifiDirectController.java"):
+    controller_path = root / "app/src/main/java/org/lweb/launcher" / controller_name
+    controller = controller_path.read_text(encoding="utf-8")
+    if controller_name == "LwebWifiAwareController.java":
+        old = "new LwebRoomSocket(newSocketListener())"
+        new = "new LwebRoomSocket(newSocketListener(), LwebIdentity.getPublicKey(context), LwebIdentity.getPrivateKey(context))"
+        if controller.count(old) != 2: raise SystemExit("Wi-Fi Aware socket constructors changed unexpectedly")
+        controller = controller.replace(old, new)
+    else:
+        old = "                @Override public void onMessage(String message) { if (listener != null) listener.onMessage(message); }\n            });"
+        new = "                @Override public void onMessage(String message) { if (listener != null) listener.onMessage(message); }\n            }, LwebIdentity.getPublicKey(context), LwebIdentity.getPrivateKey(context));"
+        if controller.count(old) != 1: raise SystemExit("Wi-Fi Direct socket constructor changed unexpectedly")
+        controller = controller.replace(old, new)
+    controller_path.write_text(controller, encoding="utf-8")
+
+# Remove obsolete plaintext warnings; keep the explicit limitation about relay/membership.
+main_path = root / "app/src/main/java/org/lweb/launcher/MainActivity.java"
+main = main_path.read_text(encoding="utf-8")
+old = "ROOM CHAT\\n\\nNo messages yet. Room socket messages are currently plaintext and unauthenticated."
+new = "ROOM CHAT\\n\\nNo messages yet. Messages are delivered only after an authenticated encrypted peer channel is established."
+if main.count(old) != 1: raise SystemExit("room chat security copy changed unexpectedly")
+main = main.replace(old, new, 1)
+old = "Current Wi-Fi room messages are plaintext and do not authenticate message senders or provide end-to-end encryption. Do not send passwords, private keys, health, financial, or other sensitive information."
+new = "Wi-Fi room links authenticate Ed25519 peer identities and encrypt each connection with ephemeral X25519 key agreement and ChaCha20-Poly1305. Relay forwarding and room-wide membership authorization are not yet enabled."
+if main.count(old) != 1: raise SystemExit("settings security copy changed unexpectedly")
+main = main.replace(old, new, 1)
+main_path.write_text(main, encoding="utf-8")
