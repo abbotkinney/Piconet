@@ -7,6 +7,7 @@ on:
     paths:
       - "21-lweb-aware-gatt-chat-ux-android-studio-project.zip"
       - "repair/patch_android_project.py"
+      - "repair/patch_piconet_completion.py"
       - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
@@ -46,6 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 repair/patch_android_project.py "$PROJECT_DIR"
+          python3 repair/patch_piconet_completion.py "$PROJECT_DIR"
           cd "$RUNNER_TEMP/piconet-project"
           zip -qr "$RUNNER_TEMP/piconet-fixed-source.zip" .
       - name: Compare old APK and new Android source
