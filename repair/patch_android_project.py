@@ -2414,10 +2414,6 @@ secure_socket_replace(
     "",
     "obsolete socket output field",
 )
-output_reset = "            output = null;\n"
-if room_socket.count(output_reset) != 2:
-    raise SystemExit("secure room socket obsolete output resets changed unexpectedly")
-room_socket = room_socket.replace(output_reset, "")
 secure_socket_replace(
     "    private final ServerSocketFactory serverSocketFactory;\n",
     "    private final ServerSocketFactory serverSocketFactory;\n"
@@ -2516,6 +2512,10 @@ secure_socket_replace(
     "    }\n",
     "authenticated read loop",
 )
+output_reset = "            output = null;\n"
+if room_socket.count(output_reset) != 1:
+    raise SystemExit("secure room socket send output reset changed unexpectedly")
+room_socket = room_socket.replace(output_reset, "")
 secure_socket_replace(
     "        if (!isConnected() || output == null) { status(\"ROOM SOCKET: not connected\"); return false; }\n"
     "        final byte[] frame;\n"
