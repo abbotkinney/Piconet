@@ -10,6 +10,7 @@ on:
       - "repair/patch_piconet_completion.py"
       - "repair/patch_swarm_transport.py"
       - "repair/patch_swarm_docs.py"
+      - "repair/patch_swarm_runtime_fix.py"
       - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
@@ -51,6 +52,7 @@ jobs:
           python3 repair/patch_android_project.py "$PROJECT_DIR"
           python3 repair/patch_piconet_completion.py "$PROJECT_DIR"
           python3 repair/patch_swarm_transport.py "$PROJECT_DIR"
+          python3 repair/patch_swarm_runtime_fix.py "$PROJECT_DIR"
           python3 repair/patch_swarm_docs.py "$PROJECT_DIR"
           cd "$RUNNER_TEMP/piconet-project"
           zip -qr "$RUNNER_TEMP/piconet-fixed-source.zip" .
